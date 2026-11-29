@@ -849,11 +849,16 @@ func renew(ctx context.Context, st *enroll.State, client *enroll.Client, out *sa
 // while installs are unfinished (forum 18322), and servers released before
 // this rule list snapin first. Software moves to just before snapin; every
 // other capability keeps the server's order.
+//
+// The third exception: `directory` runs before `software` when both are listed
+// and the server sent software first. A join queues its restart before software
+// decides whether to wait for it (forum 18340). Hostname still runs before
+// directory, because the server lists it first.
 func capabilityOrder(desired *enroll.DesiredState) []string {
 	caps := desired.Capabilities
 	if desired.Directory == nil || strings.TrimSpace(desired.Directory.RenameTo) == "" ||
 		!slices.Contains(caps, "directory") {
-		return softwareBeforeSnapin(caps)
+		return directoryBeforeSoftware(softwareBeforeSnapin(caps))
 	}
 	out := []string{"directory"}
 	for _, c := range caps {
@@ -862,6 +867,30 @@ func capabilityOrder(desired *enroll.DesiredState) []string {
 		}
 	}
 	return softwareBeforeSnapin(out)
+}
+
+// directoryBeforeSoftware moves `directory` to just before `software` when the
+// list names it after software. Any other list comes back as it is. It never
+// modifies the slice it is given: that slice is the server's own list.
+func directoryBeforeSoftware(caps []string) []string {
+	dir, sw := slices.Index(caps, "directory"), slices.Index(caps, "software")
+	if dir < 0 || sw < 0 || dir < sw {
+		return caps
+	}
+	out := slices.Delete(slices.Clone(caps), dir, dir+1)
+	// sw < dir, so deleting directory did not move software's index.
+	return slices.Insert(out, sw, "directory")
+}
+
+// identityRestartPending says whether a pending reboot finishes a rename or a
+// domain join: the machine's name or membership changes at that restart.
+func identityRestartPending(reasons []reboot.Reason) bool {
+	for _, r := range reasons {
+		if r.Source == "hostname" || r.Source == "directory" || r.Source == reboot.SourceDirectoryRejoin {
+			return true
+		}
+	}
+	return false
 }
 
 // softwareBeforeSnapin moves `software` to just before `snapin` when the list
@@ -1033,6 +1062,19 @@ func reconcile(ctx context.Context, st *enroll.State, client *enroll.Client, des
 				continue
 			}
 			st.Config.SoftwareDrift = desired.Software.DriftInterval
+			if identityRestartPending(st.Config.PendingReboot) {
+				// A rename or join is waiting for its restart (forum 18340).
+				// An installer that keeps working after it exits would be cut
+				// off by that restart, and one that registers the machine
+				// name would register the old one. Wait: the revision stays
+				// unapplied, so the first poll after the restart runs software
+				// (not the drift check). Snapins wait too; they run around
+				// software on purpose.
+				out.say("software: deferred; a rename or domain join is waiting for its restart")
+				allOK = false
+				preRan, skipPost = true, true
+				continue
+			}
 			// Snapins marked before_software run first. Without the snapin
 			// capability, or with none marked, there is no first phase.
 			if len(pre) > 0 && slices.Contains(desired.Capabilities, "snapin") {

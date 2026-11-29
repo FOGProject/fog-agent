@@ -155,6 +155,11 @@ when a status row is written, so a reporting host does not wake itself.
   phase holds the software and the rest (protocol-v1 "Software"). An entry marked
   `stop_snapins` that fails holds the snapin queue until it succeeds
   (protocol-v1 "Software").
+  Software and the snapins around it wait while a pending reboot reason is
+  from `hostname`, `directory` or directory-rejoin: the revision stays
+  unapplied, so the first poll after the restart runs them. A join listed
+  after software runs before it, so its restart is known first. A failed
+  join adds no restart reason, so software runs (forum 18340).
 - Reports only on change: a host that is converged and stays converged
   posts once per drift check with `status=converged`, which is also the
   "checked" heartbeat the UI shows.

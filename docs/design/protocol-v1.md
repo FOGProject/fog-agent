@@ -491,6 +491,14 @@ on failure, the remaining snapins do not run that poll, but `software` does.
 The `stop_snapins` hold never affects the first phase: those snapins have
 already run before any software entry.
 
+`software` and the snapins around it wait while a pending reboot reason is
+from `hostname`, `directory` or directory-rejoin (forum 18340: an
+installer that keeps working after it exits is cut off by the restart that
+finishes a rename or a join). The agent leaves the revision unapplied, so the
+first poll after the restart runs them. A `directory` capability listed after
+`software` runs before it, so its restart reason is known first. A failed join
+adds no restart reason, so `software` runs.
+
 `version` is `""` (any), `latest` (upgrade at every check) or an exact
 version (pinned; installed with `--force` when the host has another).
 `state` is `present` or `absent`. A disabled entry is left out, not sent as
