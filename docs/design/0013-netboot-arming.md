@@ -152,9 +152,21 @@ UINT8            OptionalData[]
 
 An option is a network boot when its device path contains a Messaging node
 (`Type 0x03`) with SubType `0x0b` (MAC address), `0x0c` (IPv4) or `0x0d`
-(IPv6). Every network boot path carries a MAC node, so that is the marker.
-Nodes are `UINT8 Type, UINT8 SubType, UINT16 Length`, walked until the
-end-of-path node `0x7f`.
+(IPv6). A per-NIC network boot path carries a MAC node, so that is the
+marker. Nodes are `UINT8 Type, UINT8 SubType, UINT16 Length`, walked until
+the end-of-path node `0x7f`.
+
+**One vendor exception: Lenovo.** ThinkPad firmware writes no per-NIC entry.
+Its one network entry, `PXE BOOT`, is a Messaging Vendor node (SubType
+`0x0a`) with Lenovo's boot-class GUID `bc7838d2-0f82-4d60-8316-c068ee79d25b`
+and the 16-byte class payload `78a84aaf2b2afc4ea79cf5cc8f3d3803`. The same
+GUID marks the disk, USB and `LENOVO CLOUD` entries, so the agent matches the
+GUID and the payload together. The entry has no IP node, so it counts as
+not-IPv4: a per-NIC IPv4 entry still wins when one exists. The firmware
+honors `BootNext` on this entry (issue #64, ThinkPad L590 and T15 Gen 1).
+`LENOVO CLOUD` (the same GUID, another payload, then an HTTPS Uri node to
+Lenovo) never matches, because it carries neither the PXE payload nor a MAC
+or IP node.
 
 **Not by description.** `"UEFI PXEv4"`, `"Network Boot"`, `"IBA GE Slot 0100
 v1550"`, and localized variants are all the same thing, and a description

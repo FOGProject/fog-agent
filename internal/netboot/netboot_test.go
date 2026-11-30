@@ -105,6 +105,72 @@ const (
 		"0881119f594d850ee21a522c59b2"
 )
 
+// The Lenovo fixtures come from issue #64, filed 2026-11-30 (ThinkPad L590,
+// BIOS R0ZET60W; a T15 Gen 1, BIOS N2XET46W, has the same layout but gave
+// no bytes, so only the L590 is a fixture).
+// The PXE BOOT device path is the reporter's `efibootmgr -v` byte dump,
+// verbatim. The header and description around it are assembled from what
+// efibootmgr printed: active, "PXE BOOT". The LENOVO CLOUD path is
+// assembled from efibootmgr's decoded text (VenMsg + Uri), because the
+// report did not include its bytes.
+const (
+	// Boot0020 "PXE BOOT": the only network entry this firmware writes,
+	// with no MAC or IP node. Setting BootNext to it netboots the machine.
+	fixtureLenovoPXE = "010000002800500058004500200042004f004f0054000000" +
+		"030a2400d23878bc820f604d8316c068ee79d25b78a84aaf2b2afc4ea79cf5cc8f3d38037fff0400"
+
+	// Boot0021 "LENOVO CLOUD": the same Lenovo GUID with a different class
+	// payload, then an HTTPS Uri node to download.lenovo.com. Arming it
+	// would send the machine to Lenovo, not to FOG.
+	fixtureLenovoCloud = "0100000063004c0045004e004f0056004f00200043004c004f00550044000000" +
+		"030a2400d23878bc820f604d8316c068ee79d25bad38ccbbf7edf04d959cf42aa74d3650" +
+		"03183b0068747470733a2f2f646f776e6c6f61642e6c656e6f766f2e636f6d2f7063636262732f636465706c6f792f6566692f626f6f742e656669" +
+		"7fff0400"
+)
+
+func TestLenovoPXEBootEntryIsANetworkBoot(t *testing.T) {
+	pxe, err := parseLoadOption(mustHex(t, fixtureLenovoPXE))
+	if err != nil {
+		t.Fatalf("parse: %v", err)
+	}
+	if pxe.description != "PXE BOOT" || !pxe.active || !pxe.network {
+		t.Fatalf("got %q active=%t network=%t, want an active network entry \"PXE BOOT\"",
+			pxe.description, pxe.active, pxe.network)
+	}
+	cloud, err := parseLoadOption(mustHex(t, fixtureLenovoCloud))
+	if err != nil {
+		t.Fatalf("parse: %v", err)
+	}
+	if cloud.network {
+		t.Error("LENOVO CLOUD (HTTPS to Lenovo) parsed as a network boot to arm")
+	}
+	// The L590's BootOrder tail: LENOVO CLOUD is never chosen, PXE BOOT is.
+	got, ok := choose([]uint16{0x21, 0x20}, map[uint16]loadOption{0x20: pxe, 0x21: cloud})
+	if !ok || got.Number != 0x20 {
+		t.Errorf("choose = %v ok=%t, want Boot0020 (PXE BOOT)", got, ok)
+	}
+}
+
+// The Lenovo entry has no IP node, so it is not IPv4. A per-NIC IPv4 entry
+// beats it even when BootOrder lists the Lenovo entry first.
+func TestPerNICIPv4EntryBeatsLenovoPXE(t *testing.T) {
+	pxe, err := parseLoadOption(mustHex(t, fixtureLenovoPXE))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if pxe.ipv4 {
+		t.Error("PXE BOOT has no IPv4 node but parsed as IPv4")
+	}
+	v4, err := parseLoadOption(mustHex(t, fixtureNICv4))
+	if err != nil {
+		t.Fatal(err)
+	}
+	got, ok := choose([]uint16{0x20, 3}, map[uint16]loadOption{0x20: pxe, 3: v4})
+	if !ok || got.Number != 3 {
+		t.Errorf("choose = %v ok=%t, want the IPv4 entry Boot0003", got, ok)
+	}
+}
+
 func mustHex(t *testing.T, s string) []byte {
 	t.Helper()
 	b, err := hex.DecodeString(s)

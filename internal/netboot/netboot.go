@@ -11,6 +11,7 @@
 package netboot
 
 import (
+	"bytes"
 	"encoding/binary"
 	"errors"
 	"fmt"
@@ -67,16 +68,39 @@ type loadOption struct {
 // boot, so it is not a candidate however good its device path looks.
 const loadOptionActive = 0x00000001
 
-// Device path node types and subtypes, from the UEFI spec. A network boot
-// path always carries a MAC node; the IP nodes say which stack it uses.
+// Device path node types and subtypes, from the UEFI spec. A per-NIC
+// network boot path carries a MAC node; the IP nodes say which stack it
+// uses. The vendor subtype is for Lenovo's class entry, below.
 const (
 	dpTypeMessaging = 0x03
 	dpTypeEnd       = 0x7f
 
+	dpMsgVendor  = 0x0a
 	dpMsgMACAddr = 0x0b
 	dpMsgIPv4    = 0x0c
 	dpMsgIPv6    = 0x0d
 )
+
+// Lenovo ThinkPad firmware does not write a per-NIC entry with a MAC node.
+// Its one network entry, "PXE BOOT", is a Messaging Vendor node: Lenovo's
+// boot-class GUID followed by a 16-byte payload that names the class. The
+// same GUID marks the disk, USB and "LENOVO CLOUD" (HTTPS to Lenovo)
+// entries, so the payload is what says "PXE", not the GUID alone. Both are
+// in device-path byte order, as the firmware stores them (issue #64:
+// ThinkPad L590 BIOS R0ZET60W, T15 Gen 1 BIOS N2XET46W).
+var (
+	lenovoBootClassGUID = []byte{0xd2, 0x38, 0x78, 0xbc, 0x82, 0x0f, 0x60, 0x4d, 0x83, 0x16, 0xc0, 0x68, 0xee, 0x79, 0xd2, 0x5b}
+	lenovoPXEClass      = []byte{0x78, 0xa8, 0x4a, 0xaf, 0x2b, 0x2a, 0xfc, 0x4e, 0xa7, 0x9c, 0xf5, 0xcc, 0x8f, 0x3d, 0x38, 0x03}
+)
+
+// isLenovoPXE reports whether a Messaging Vendor node (header included) is
+// Lenovo's "PXE BOOT" class node.
+func isLenovoPXE(node []byte) bool {
+	const guidEnd = 4 + 16
+	return len(node) >= guidEnd+16 &&
+		bytes.Equal(node[4:guidEnd], lenovoBootClassGUID) &&
+		bytes.Equal(node[guidEnd:guidEnd+16], lenovoPXEClass)
+}
 
 // parseLoadOption decodes an EFI_LOAD_OPTION:
 //
@@ -157,6 +181,12 @@ func devicePathIsNetwork(dp []byte) (network bool, ipv4 bool) {
 				network, ipv4 = true, true
 			case dpMsgIPv6:
 				network = true
+			case dpMsgVendor:
+				// No IP node, so the path does not say IPv4. It stays
+				// ipv4=false: a per-NIC IPv4 entry, if one exists, wins.
+				if isLenovoPXE(dp[:l]) {
+					network = true
+				}
 			}
 		}
 		dp = dp[l:]
