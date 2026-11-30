@@ -5,6 +5,7 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/FOGProject/fog-agent/internal/enroll"
 	"github.com/FOGProject/fog-agent/internal/netboot"
 	"github.com/FOGProject/fog-agent/internal/reboot"
 )
@@ -187,23 +188,31 @@ func TestFindNetbootIsSwappable(t *testing.T) {
 	}
 }
 
+// yieldsNow is the update gate with a 60-second grace. Grace sets only the
+// warning delay, so any value gives the same answer.
+func yieldsNow(pending []reboot.Reason) bool {
+	return updateYieldsToReboot(pending, reboot.Policy{Grace: 60})
+}
+
 // A task reason that is withheld never reboots the machine. If the update
 // yielded to it, a host whose firmware has no armable entry could never
 // take the update that fixes that (issue #64).
 func TestAWithheldTaskDoesNotHoldBackAnUpdate(t *testing.T) {
-	old := findNetboot
-	t.Cleanup(func() { findNetboot = old })
+	old, oldUsers := findNetboot, rebootUsers
+	t.Cleanup(func() { findNetboot, rebootUsers = old, oldUsers })
+	// Nobody logged in, so every reason that is acted on reboots now.
+	rebootUsers = func() (int, error) { return 0, nil }
 
 	findNetboot = func() (netboot.Option, error) { return netboot.Option{}, netboot.ErrNoOption }
-	if updateYieldsToReboot([]reboot.Reason{taskReason(21)}) {
+	if yieldsNow([]reboot.Reason{taskReason(21)}) {
 		t.Error("an update yields to a task reboot that is withheld and will never happen")
 	}
-	if !updateYieldsToReboot([]reboot.Reason{taskReason(21), namedReason("software")}) {
+	if !yieldsNow([]reboot.Reason{taskReason(21), namedReason("software")}) {
 		t.Error("an update did not yield to a non-task reboot that still happens")
 	}
 
 	findNetboot = func() (netboot.Option, error) { return netboot.Option{Number: 0x20}, nil }
-	if !updateYieldsToReboot([]reboot.Reason{taskReason(21)}) {
+	if !yieldsNow([]reboot.Reason{taskReason(21)}) {
 		t.Error("an update did not yield to an armed task reboot")
 	}
 
@@ -211,12 +220,59 @@ func TestAWithheldTaskDoesNotHoldBackAnUpdate(t *testing.T) {
 	// unarmed (withholdsTask is false), so the update must yield.
 	for _, err := range []error{netboot.ErrUnsupported, errors.New("BootOrder unreadable")} {
 		findNetboot = func() (netboot.Option, error) { return netboot.Option{}, err }
-		if !updateYieldsToReboot([]reboot.Reason{taskReason(21)}) {
+		if !yieldsNow([]reboot.Reason{taskReason(21)}) {
 			t.Errorf("%v: an update did not yield to a task reboot that still happens", err)
 		}
 	}
 
-	if updateYieldsToReboot(nil) {
+	if yieldsNow(nil) {
 		t.Error("an update yields with no reboot pending")
+	}
+}
+
+// A reboot that waits for a logged-in user to leave does not happen this
+// poll. If the update yielded to it, a user who stays signed in for days
+// would hold back every update for those days.
+func TestARebootWaitingForAUserDoesNotHoldBackAnUpdate(t *testing.T) {
+	oldUsers := rebootUsers
+	t.Cleanup(func() { rebootUsers = oldUsers })
+
+	rebootUsers = func() (int, error) { return 1, nil }
+	if yieldsNow([]reboot.Reason{namedReason("software")}) {
+		t.Error("an update yields to a reboot that waits for the logged-in user")
+	}
+	forced := namedReason("power")
+	forced.Force = true
+	if !yieldsNow([]reboot.Reason{forced}) {
+		t.Error("an update did not yield to a forced reboot that happens with a user logged in")
+	}
+
+	rebootUsers = func() (int, error) { return 0, nil }
+	if !yieldsNow([]reboot.Reason{namedReason("software")}) {
+		t.Error("an update did not yield to a reboot that happens now, with nobody logged in")
+	}
+
+	rebootUsers = func() (int, error) { return 0, errors.New("session list unreadable") }
+	if yieldsNow([]reboot.Reason{namedReason("software")}) {
+		t.Error("an update yields although the coordinator cannot reboot without a user count")
+	}
+}
+
+// On Windows the coordinator drops a directory-rejoin reason whose marker
+// does not allow a reboot. The gate must drop it too: a forced stale rejoin
+// reason would otherwise hold the update back while a user stays signed in.
+func TestAStaleRejoinReasonDoesNotHoldBackAnUpdate(t *testing.T) {
+	oldUsers, oldWindows := rebootUsers, coordinateWindows
+	t.Cleanup(func() { rebootUsers, coordinateWindows = oldUsers, oldWindows })
+	rebootUsers = func() (int, error) { return 1, nil }
+	coordinateWindows = true
+
+	// No marker in Dir, so the rejoin reason cannot authorize a reboot.
+	st := &enroll.State{Dir: t.TempDir(), Config: enroll.Config{PendingReboot: []reboot.Reason{
+		{Source: reboot.SourceDirectoryRejoin, Detail: "rejoin", Force: true},
+		namedReason("software"),
+	}}}
+	if updateYieldsFor(st) {
+		t.Error("an update yields to a directory-rejoin reason that the coordinator drops")
 	}
 }
