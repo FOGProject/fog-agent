@@ -15,6 +15,7 @@ import (
 	"encoding/binary"
 	"errors"
 	"fmt"
+	"net"
 	"unicode/utf16"
 
 	"github.com/FOGProject/fog-agent/internal/firmware"
@@ -44,9 +45,7 @@ type Option struct {
 	// Description is the firmware's own label, for telling an admin which
 	// entry was armed. It is never used to decide what an entry is.
 	Description string
-	// IPv4 is true when the device path names an IPv4 node. FOG serves
-	// PXE over IPv4, so an IPv6-only entry would arm a boot that reaches
-	// no FOG server.
+	// IPv4 is true when the device path names an IPv4 node.
 	IPv4 bool
 }
 
@@ -61,6 +60,7 @@ type loadOption struct {
 	active      bool
 	network     bool
 	ipv4        bool
+	ipv6        bool
 	description string
 }
 
@@ -146,7 +146,7 @@ func parseLoadOption(b []byte) (loadOption, error) {
 	if fpLen > len(dp) {
 		return lo, fmt.Errorf("device path claims %d bytes, %d present", fpLen, len(dp))
 	}
-	lo.network, lo.ipv4 = devicePathIsNetwork(dp[:fpLen])
+	lo.network, lo.ipv4, lo.ipv6 = devicePathIsNetwork(dp[:fpLen])
 	return lo, nil
 }
 
@@ -159,7 +159,7 @@ func parseLoadOption(b []byte) (loadOption, error) {
 // "Network Boot" and "IBA GE Slot 0100 v1550" are the same thing under
 // three names, in however many languages the firmware ships, and the bytes
 // already state the fact that the string only hints at.
-func devicePathIsNetwork(dp []byte) (network bool, ipv4 bool) {
+func devicePathIsNetwork(dp []byte) (network, ipv4, ipv6 bool) {
 	for len(dp) >= 4 {
 		t := dp[0]
 		st := dp[1]
@@ -168,10 +168,10 @@ func devicePathIsNetwork(dp []byte) (network bool, ipv4 bool) {
 		// left, means the path is corrupt; stop rather than loop
 		// forever or read past the end.
 		if l < 4 || l > len(dp) {
-			return network, ipv4
+			return network, ipv4, ipv6
 		}
 		if t == dpTypeEnd {
-			return network, ipv4
+			return network, ipv4, ipv6
 		}
 		if t == dpTypeMessaging {
 			switch st {
@@ -180,10 +180,10 @@ func devicePathIsNetwork(dp []byte) (network bool, ipv4 bool) {
 			case dpMsgIPv4:
 				network, ipv4 = true, true
 			case dpMsgIPv6:
-				network = true
+				network, ipv6 = true, true
 			case dpMsgVendor:
-				// No IP node, so the path does not say IPv4. It stays
-				// ipv4=false: a per-NIC IPv4 entry, if one exists, wins.
+				// No IP node, so the path names no stack. The firmware
+				// picks one itself; choose ranks it between the two.
 				if isLenovoPXE(dp[:l]) {
 					network = true
 				}
@@ -191,32 +191,99 @@ func devicePathIsNetwork(dp []byte) (network bool, ipv4 bool) {
 		}
 		dp = dp[l:]
 	}
-	return network, ipv4
+	return network, ipv4, ipv6
 }
 
 // choose picks the entry to arm from the firmware's own BootOrder.
 //
 // BootOrder is the firmware's stated preference and is honoured first; the
-// only reordering is that an IPv4 entry beats an IPv6-only one, because FOG
-// serves PXE over IPv4 and arming an IPv6 boot would send the machine
-// looking for a server that is not there.
-func choose(order []uint16, opts map[uint16]loadOption) (Option, bool) {
-	var fallback Option
-	haveFallback := false
+// only reordering is by stack, through stackRank. Among entries of the same
+// rank, BootOrder decides.
+func choose(order []uint16, opts map[uint16]loadOption, preferIPv4 bool) (Option, bool) {
+	var best Option
+	bestRank, found := 0, false
 	for _, n := range order {
 		lo, ok := opts[n]
 		if !ok || !lo.active || !lo.network {
 			continue
 		}
-		o := Option{Number: n, Description: lo.description, IPv4: lo.ipv4}
-		if lo.ipv4 {
-			return o, true
-		}
-		if !haveFallback {
-			fallback, haveFallback = o, true
+		if r := stackRank(lo, preferIPv4); !found || r < bestRank {
+			best = Option{Number: n, Description: lo.description, IPv4: lo.ipv4}
+			bestRank, found = r, true
 		}
 	}
-	return fallback, haveFallback
+	return best, found
+}
+
+// stackRank orders network entries by how likely they reach FOG; lower
+// wins.
+//
+// With preferIPv4 (the machine has a usable IPv4 address) an IPv4 entry
+// wins and the rest tie, as it always has. Without one -- an IPv6-only
+// network, which FOG serves PXE on since the 1.6 dual-stack work -- an IPv4
+// entry would look for a DHCPv4 server that is not there. Then an IPv6
+// entry wins, an entry that names no stack comes next, and IPv4 is last.
+// The no-stack middle matters: a MAC-only path (VirtualBox's "UEFI PXEv4
+// (MAC:...)") may be PXEv4 underneath, and Lenovo's vendor entry lets the
+// firmware pick, so neither may beat an entry that says IPv6.
+func stackRank(lo loadOption, preferIPv4 bool) int {
+	if preferIPv4 {
+		if lo.ipv4 {
+			return 0
+		}
+		return 1
+	}
+	switch {
+	case lo.ipv6 && !lo.ipv4:
+		return 0
+	case !lo.ipv4:
+		return 1
+	default:
+		return 2
+	}
+}
+
+// hostHasIPv4 reports whether an interface that is up holds a usable IPv4
+// address (usableIPv4). If the interfaces cannot be read it says true,
+// which keeps the IPv4-first choice the agent always made.
+//
+// It fails toward the old behavior. A virtual adapter (Hyper-V vEthernet,
+// a Docker or libvirt bridge, a VPN) with IPv4 on an otherwise IPv6-only
+// machine makes it say true, and the IPv4 entry is armed as before.
+// A variable so tests can pick the stack.
+var hostHasIPv4 = func() bool {
+	ifaces, err := net.Interfaces()
+	if err != nil {
+		return true
+	}
+	for _, ifc := range ifaces {
+		if ifc.Flags&net.FlagUp == 0 || ifc.Flags&net.FlagLoopback != 0 {
+			continue
+		}
+		addrs, err := ifc.Addrs()
+		if err != nil {
+			return true
+		}
+		for _, a := range addrs {
+			if ipnet, ok := a.(*net.IPNet); ok && usableIPv4(ipnet.IP) {
+				return true
+			}
+		}
+	}
+	return false
+}
+
+// clatNet is 192.0.0.0/29 (RFC 7335), the IPv4 a 464XLAT client gives
+// itself. It appears only on IPv6-only networks, so it is no evidence of
+// a DHCPv4 server.
+var clatNet = &net.IPNet{IP: net.IPv4(192, 0, 0, 0).To4(), Mask: net.CIDRMask(29, 32)}
+
+// usableIPv4 reports whether ip is an IPv4 address a DHCPv4 network gave
+// the machine: not loopback, not link-local (169.254/16, which a NIC gives
+// itself when no DHCPv4 server answers), not a 464XLAT address.
+func usableIPv4(ip net.IP) bool {
+	v4 := ip.To4()
+	return v4 != nil && !v4.IsLoopback() && !v4.IsLinkLocalUnicast() && !clatNet.Contains(v4)
 }
 
 // The firmware accessors, replaced in tests.
@@ -256,7 +323,7 @@ func Find() (Option, error) {
 		}
 		opts[n] = lo
 	}
-	o, ok := choose(order, opts)
+	o, ok := choose(order, opts, hostHasIPv4())
 	if !ok {
 		return Option{}, ErrNoOption
 	}

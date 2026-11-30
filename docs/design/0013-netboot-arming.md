@@ -9,8 +9,8 @@ boots the local disk, so the task is still queued and nothing happened.
 `Find()` is verified against real firmware — on a Dell Precision 7550 whose
 `BootOrder` is `0001,0000,0003,0008,0002` it returns
 `Boot0003 (Onboard NIC(IPV4))`, correctly stepping over two disk entries that
-come first and preferring the active IPv4 NIC entry to the active IPv6 one
-that follows it. The parser's test fixtures are that machine's own
+come first and, on that IPv4 host, preferring the active IPv4 NIC entry to
+the active IPv6 one that follows it. The parser's test fixtures are that machine's own
 `Boot####` bytes.
 
 `Arm()` and `Disarm()` are verified against real efivarfs too — writing
@@ -161,8 +161,8 @@ Its one network entry, `PXE BOOT`, is a Messaging Vendor node (SubType
 `0x0a`) with Lenovo's boot-class GUID `bc7838d2-0f82-4d60-8316-c068ee79d25b`
 and the 16-byte class payload `78a84aaf2b2afc4ea79cf5cc8f3d3803`. The same
 GUID marks the disk, USB and `LENOVO CLOUD` entries, so the agent matches the
-GUID and the payload together. The entry has no IP node, so it counts as
-not-IPv4: a per-NIC IPv4 entry still wins when one exists. The firmware
+GUID and the payload together. The entry has no IP node, so it names no
+stack; the ordering rule below ranks it. The firmware
 honors `BootNext` on this entry (issue #64, ThinkPad L590 and T15 Gen 1).
 `LENOVO CLOUD` (the same GUID, another payload, then an HTTPS Uri node to
 Lenovo) never matches, because it carries neither the PXE payload nor a MAC
@@ -177,9 +177,22 @@ Only options with `LOAD_OPTION_ACTIVE` (attributes bit 0) are candidates — an
 inactive entry is one the firmware will not boot.
 
 Ordering, when there is more than one: walk `BootOrder`, which is the
-firmware's own preference, and prefer an IPv4 entry over an IPv6 one. FOG
-serves PXE over IPv4, so an IPv6-first pick would arm a boot that reaches no
-FOG server.
+firmware's own preference, and rank by the stack the machine has.
+
+- **The machine has a usable IPv4 address** on an interface that is up
+  (not loopback, not link-local 169.254/16, not 464XLAT 192.0.0.0/29): an
+  IPv4 entry wins, and the rest tie. This is the original rule.
+- **It has none** (an IPv6-only network): an IPv6 entry wins, then an
+  entry that names no stack (a MAC-only path, or Lenovo's vendor entry),
+  then IPv4. FOG serves PXE over IPv6 since the 1.6 dual-stack work, and
+  an IPv4 entry there looks for a DHCPv4 server that is not there. A
+  MAC-only path ranks below IPv6 because it may be PXEv4 underneath.
+- **The interfaces cannot be read:** treated as IPv4, the original rule.
+
+The detection fails toward the original rule. A virtual adapter with IPv4
+(Hyper-V, Docker, a VPN) on an IPv6-only machine counts as IPv4, and the
+IPv4 entry is armed as before. The original rule was IPv4 first, always:
+it assumed FOG served PXE over IPv4 only.
 
 ## 5. Platforms
 

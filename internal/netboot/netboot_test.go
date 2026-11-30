@@ -5,6 +5,7 @@ import (
 	"encoding/hex"
 	"errors"
 	"fmt"
+	"net"
 	"strings"
 	"testing"
 	"unicode/utf16"
@@ -90,8 +91,8 @@ const (
 		"00000000000000000000000000000000000000000000000001030c1b0000000000000000000000000000000000000000" +
 		"000000007fff04004eac0881119f594d850ee21a522c59b2"
 		// Boot0005 "UEFI PXEv6 (MAC:525400123456)": the same MAC node, but an
-	// IPv6 node (03/0d). A network entry FOG cannot use, because FOG serves
-	// PXE over IPv4.
+	// IPv6 node (03/0d). On a host with IPv4 the IPv4 entry beats it; on an
+	// IPv6-only host it wins.
 	fixtureOvmfPXEv6 = "0100000077005500450046004900200050005800450076003600200028004d00410043003a0035003200350034003000" +
 		"30003100320033003400350036002900000002010c00d041030a00000000010106000002030b25005254001234560000" +
 		"00000000000000000000000000000000000000000000000001030d3c0000000000000000000000000000000000000000" +
@@ -145,14 +146,15 @@ func TestLenovoPXEBootEntryIsANetworkBoot(t *testing.T) {
 		t.Error("LENOVO CLOUD (HTTPS to Lenovo) parsed as a network boot to arm")
 	}
 	// The L590's BootOrder tail: LENOVO CLOUD is never chosen, PXE BOOT is.
-	got, ok := choose([]uint16{0x21, 0x20}, map[uint16]loadOption{0x20: pxe, 0x21: cloud})
+	got, ok := choose([]uint16{0x21, 0x20}, map[uint16]loadOption{0x20: pxe, 0x21: cloud}, true)
 	if !ok || got.Number != 0x20 {
 		t.Errorf("choose = %v ok=%t, want Boot0020 (PXE BOOT)", got, ok)
 	}
 }
 
-// The Lenovo entry has no IP node, so it is not IPv4. A per-NIC IPv4 entry
-// beats it even when BootOrder lists the Lenovo entry first.
+// The Lenovo entry has no IP node, so it is not IPv4. On a host with IPv4,
+// a per-NIC IPv4 entry beats it even when BootOrder lists the Lenovo entry
+// first.
 func TestPerNICIPv4EntryBeatsLenovoPXE(t *testing.T) {
 	pxe, err := parseLoadOption(mustHex(t, fixtureLenovoPXE))
 	if err != nil {
@@ -165,7 +167,7 @@ func TestPerNICIPv4EntryBeatsLenovoPXE(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	got, ok := choose([]uint16{0x20, 3}, map[uint16]loadOption{0x20: pxe, 3: v4})
+	got, ok := choose([]uint16{0x20, 3}, map[uint16]loadOption{0x20: pxe, 3: v4}, true)
 	if !ok || got.Number != 3 {
 		t.Errorf("choose = %v ok=%t, want the IPv4 entry Boot0003", got, ok)
 	}
@@ -293,7 +295,7 @@ func TestNodesAfterTheEndOfPathNodeAreNotPartOfTheDevicePath(t *testing.T) {
 	end := []byte{dpTypeEnd, 0xff, 0x04, 0x00}
 
 	dp := append(append(append([]byte{}, acpi...), end...), macNode()...)
-	if network, _ := devicePathIsNetwork(dp); network {
+	if network, _, _ := devicePathIsNetwork(dp); network {
 		t.Error("a MAC node in the padding after the end-of-path node was treated as part of the path")
 	}
 }
@@ -326,7 +328,7 @@ func TestInactiveEntryIsNotACandidate(t *testing.T) {
 		t.Fatal("fixture is meant to have LOAD_OPTION_ACTIVE clear")
 	}
 	// choose must skip it even though it is the only network entry there.
-	if _, ok := choose([]uint16{4}, map[uint16]loadOption{4: lo}); ok {
+	if _, ok := choose([]uint16{4}, map[uint16]loadOption{4: lo}, true); ok {
 		t.Error("choose armed an entry the firmware has marked inactive")
 	}
 }
@@ -340,10 +342,9 @@ func TestIPv4WinsOverIPv6EvenWhenBootOrderDisagrees(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	// BootOrder puts the IPv6 entry first. FOG serves PXE over IPv4, so
-	// arming the IPv6 entry would send the machine looking for a server
-	// that is not there.
-	got, ok := choose([]uint16{8, 3}, map[uint16]loadOption{8: v6, 3: v4})
+	// BootOrder puts the IPv6 entry first. On a host with IPv4 the IPv4
+	// entry still wins: it is the stack this network is known to serve.
+	got, ok := choose([]uint16{8, 3}, map[uint16]loadOption{8: v6, 3: v4}, true)
 	if !ok {
 		t.Fatal("no option chosen")
 	}
@@ -357,12 +358,116 @@ func TestIPv6IsUsedWhenItIsTheOnlyNetworkEntry(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	got, ok := choose([]uint16{8}, map[uint16]loadOption{8: v6})
+	got, ok := choose([]uint16{8}, map[uint16]loadOption{8: v6}, true)
 	if !ok {
 		t.Fatal("an active network entry was rejected because it is IPv6")
 	}
 	if got.Number != 8 || got.IPv4 {
 		t.Errorf("got %v ipv4=%t, want Boot0008 ipv4=false", got, got.IPv4)
+	}
+}
+
+// On an IPv6-only network the IPv4 entry would look for a DHCPv4 server
+// that is not there. FOG serves PXE over IPv6, so the IPv6 entry wins,
+// even where BootOrder lists the IPv4 entry first.
+func TestIPv6WinsWhenTheMachineHasNoIPv4(t *testing.T) {
+	v4, err := parseLoadOption(mustHex(t, fixtureNICv4))
+	if err != nil {
+		t.Fatal(err)
+	}
+	v6, err := parseLoadOption(activate(mustHex(t, fixtureNICv6Inactive)))
+	if err != nil {
+		t.Fatal(err)
+	}
+	got, ok := choose([]uint16{3, 8}, map[uint16]loadOption{3: v4, 8: v6}, false)
+	if !ok || got.Number != 8 {
+		t.Errorf("chose Boot%04X ok=%t, want the IPv6 entry Boot0008", got.Number, ok)
+	}
+	// An IPv4 entry is still armed when it is the only one: better a
+	// boot that may reach a server than a task that never moves.
+	got, ok = choose([]uint16{3}, map[uint16]loadOption{3: v4}, false)
+	if !ok || got.Number != 3 {
+		t.Errorf("chose Boot%04X ok=%t, want the only entry Boot0003", got.Number, ok)
+	}
+}
+
+// Without IPv4, an entry that names no stack ranks between IPv6 and IPv4.
+// It may be PXEv4 underneath (VirtualBox's MAC-only "UEFI PXEv4"), so it
+// must not beat an IPv6 entry; Lenovo's vendor entry lets the firmware
+// pick, so it does beat an IPv4 one.
+func TestAnEntryWithNoStackRanksBetweenIPv6AndIPv4(t *testing.T) {
+	v4, err := parseLoadOption(mustHex(t, fixtureNICv4))
+	if err != nil {
+		t.Fatal(err)
+	}
+	v6, err := parseLoadOption(activate(mustHex(t, fixtureNICv6Inactive)))
+	if err != nil {
+		t.Fatal(err)
+	}
+	pxe, err := parseLoadOption(mustHex(t, fixtureLenovoPXE))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if pxe.ipv4 || pxe.ipv6 {
+		t.Fatalf("PXE BOOT parsed ipv4=%t ipv6=%t, want neither", pxe.ipv4, pxe.ipv6)
+	}
+	opts := map[uint16]loadOption{3: v4, 8: v6, 0x20: pxe}
+
+	got, _ := choose([]uint16{3, 0x20, 8}, opts, false)
+	if got.Number != 8 {
+		t.Errorf("no IPv4: chose Boot%04X, want the IPv6 entry Boot0008", got.Number)
+	}
+	got, _ = choose([]uint16{3, 0x20}, opts, false)
+	if got.Number != 0x20 {
+		t.Errorf("no IPv4: chose Boot%04X, want PXE BOOT over the IPv4 entry", got.Number)
+	}
+}
+
+func TestUsableIPv4(t *testing.T) {
+	for _, tc := range []struct {
+		ip   string
+		want bool
+	}{
+		{"10.0.0.5", true},
+		{"192.168.1.20", true},
+		{"127.0.0.1", false},      // loopback
+		{"169.254.10.3", false},   // self-assigned, no DHCPv4 answered
+		{"192.0.0.2", false},      // 464XLAT, only on IPv6-only networks
+		{"192.0.0.8", true},       // just outside 192.0.0.0/29
+		{"2001:db8::1", false},    // not IPv4 at all
+		{"::ffff:10.0.0.5", true}, // IPv4-mapped form of a real address
+	} {
+		if got := usableIPv4(net.ParseIP(tc.ip)); got != tc.want {
+			t.Errorf("usableIPv4(%s) = %t, want %t", tc.ip, got, tc.want)
+		}
+	}
+}
+
+// Find asks the host which stack it has. Drive it end to end with the
+// real fixtures, so the wiring from hostHasIPv4 to choose is pinned.
+func TestFindPicksTheEntryForTheHostsStack(t *testing.T) {
+	oldRead, oldV4 := readVar, hostHasIPv4
+	t.Cleanup(func() { readVar, hostHasIPv4 = oldRead, oldV4 })
+	vars := map[string][]byte{
+		"BootOrder": {0x03, 0x00, 0x08, 0x00},
+		"Boot0003":  mustHex(t, fixtureNICv4),
+		"Boot0008":  activate(mustHex(t, fixtureNICv6Inactive)),
+	}
+	readVar = func(name string) ([]byte, error) {
+		if b, ok := vars[name]; ok {
+			return b, nil
+		}
+		return nil, errors.New("no such variable")
+	}
+	for _, tc := range []struct {
+		v4   bool
+		want uint16
+	}{{true, 3}, {false, 8}} {
+		hostHasIPv4 = func() bool { return tc.v4 }
+		got, err := Find()
+		if err != nil || got.Number != tc.want {
+			t.Errorf("hostHasIPv4=%t: got %v err=%v, want Boot%04X", tc.v4, got, err, tc.want)
+		}
 	}
 }
 
@@ -379,7 +484,7 @@ func TestBootOrderIsHonouredAmongEqualEntries(t *testing.T) {
 		{[]uint16{8, 9}, 8},
 		{[]uint16{9, 8}, 9},
 	} {
-		got, ok := choose(tc.order, opts)
+		got, ok := choose(tc.order, opts, true)
 		if !ok || got.Number != tc.want {
 			t.Errorf("order %v: got Boot%04X ok=%t, want Boot%04X", tc.order, got.Number, ok, tc.want)
 		}
@@ -468,9 +573,11 @@ func bootOrder(nums ...uint16) []byte {
 
 func withFirmware(t *testing.T, f fakeFirmware) {
 	t.Helper()
-	old := readVar
+	old, oldV4 := readVar, hostHasIPv4
 	readVar = f.read
-	t.Cleanup(func() { readVar = old })
+	// Pin the stack, so the result does not depend on the test machine.
+	hostHasIPv4 = func() bool { return true }
+	t.Cleanup(func() { readVar, hostHasIPv4 = old, oldV4 })
 }
 
 // This is the machine the fixtures came from: BootOrder 0001,0000,0003,0008,
@@ -536,7 +643,7 @@ func TestOvmfIPv4WinsWhenTheFirmwareListsIPv6First(t *testing.T) {
 		t.Fatalf("Find: %v", err)
 	}
 	if got.Number != 4 {
-		t.Errorf("Find chose %v, want Boot0004: FOG serves PXE over IPv4", got)
+		t.Errorf("Find chose %v, want Boot0004: the host has IPv4, so the IPv4 entry wins", got)
 	}
 }
 
