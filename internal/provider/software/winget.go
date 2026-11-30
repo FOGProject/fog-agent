@@ -336,16 +336,20 @@ const wingetSettingsTimeout = 60
 func (w *Winget) allowLocalManifests(ctx context.Context) (func() string, error) {
 	// Not runCmdIn: it merges stderr into the output, and the output here
 	// is JSON. stderr gets its own tail, for the error.
-	ctx, cancel := context.WithTimeout(ctx, wingetSettingsTimeout*time.Second)
+	// The export gets its own bound; the enable below gets its own too.
+	exportCtx, cancel := context.WithTimeout(ctx, wingetSettingsTimeout*time.Second)
 	defer cancel()
 	out, errOut := procs.NewTail(MaxDetails), procs.NewTail(MaxDetails)
-	cmd := exec.CommandContext(ctx, w.path(), "settings", "export")
+	cmd := exec.CommandContext(exportCtx, w.path(), "settings", "export")
 	cmd.Dir = w.dir()
 	procs.Attach(cmd)
 	cmd.Stdout, cmd.Stderr = out, errOut
 	cmd.WaitDelay = 2 * time.Second
 	if err := cmd.Run(); err != nil {
-		return nil, fmt.Errorf("winget settings export: %w %s", err, strings.TrimSpace(firstLine(errOut.String())))
+		if tail := strings.TrimSpace(firstLine(errOut.String())); tail != "" {
+			return nil, fmt.Errorf("winget settings export: %w: %s", err, tail)
+		}
+		return nil, fmt.Errorf("winget settings export: %w", err)
 	}
 	on, err := ParseLocalManifestSetting([]byte(out.String()))
 	if err != nil {

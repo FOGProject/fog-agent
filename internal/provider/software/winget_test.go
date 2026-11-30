@@ -453,3 +453,25 @@ func TestWingetCachedReportsFailedReset(t *testing.T) {
 		t.Errorf("details %q", r.Details)
 	}
 }
+
+// A settings export that fails refuses the entry with winget's own stderr
+// line, and the manifest never runs.
+func TestWingetCachedExportFails(t *testing.T) {
+	shim, log := wingetCacheShim(t, false)
+	data, err := os.ReadFile(shim)
+	if err != nil {
+		t.Fatal(err)
+	}
+	script := strings.Replace(string(data), "#!/bin/sh\n", "#!/bin/sh\nif [ \"$2\" = \"export\" ]; then echo 'settings store locked' >&2; exit 1; fi\n", 1)
+	if err := os.WriteFile(shim, []byte(script), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	w := &Winget{Path: shim, ManifestDir: t.TempDir()}
+	r := w.Install(context.Background(), Entry{ID: 4, Package: "PuTTY.PuTTY", Cache: &Cache{Manifest: "m"}})
+	if r.Status != StatusCannotRun || !strings.HasSuffix(r.Details, ": settings store locked") {
+		t.Errorf("got %s %q", r.Status, r.Details)
+	}
+	if calls, _ := os.ReadFile(log); strings.Contains(string(calls), "--manifest") {
+		t.Errorf("the manifest ran after a failed export:\n%s", calls)
+	}
+}

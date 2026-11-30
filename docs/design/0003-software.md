@@ -243,7 +243,7 @@ uses the source path above.
 | `cache` | Meaning | The agent |
 |---|---|---|
 | `{"manifest": "<yaml>"}` | Cached and current | Installs from the manifest |
-| `{"manifest": "<yaml>", "message": "<text>"}` | The server's last check failed. This is the last good version. | Installs from the manifest. The message is in the details, a refusal's included |
+| `{"manifest": "<yaml>", "message": "<text>"}` | The server's last check failed. This is the last good version. | Installs from the manifest. The message is in the details. This includes a refusal |
 | `{"manifest": "", "message": "<text>"}` | Not cached yet | `cannot_run` with the message. It never falls back to the internet |
 
 - **The commands** are `install --manifest <file>` for Install and
