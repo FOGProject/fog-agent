@@ -233,6 +233,42 @@ and removes packages at machine scope.
   `26.2`. This applies to every backend.
 - **The exclusive level never removes winget packages** (below).
 
+#### Installers cached on the FOG server
+
+An entry can carry a `cache` key (fogproject#2236, fog-agent#62). The
+server sends it only for an entry on the public winget source with
+**Cache on this server** set. An older server sends no key, and the entry
+uses the source path above.
+
+| `cache` | Meaning | The agent |
+|---|---|---|
+| `{"manifest": "<yaml>"}` | Cached and current | Installs from the manifest |
+| `{"manifest": "<yaml>", "message": "<text>"}` | The server's last check failed. This is the last good version. | Installs from the manifest. The message is in the details. This includes a refusal |
+| `{"manifest": "", "message": "<text>"}` | Not cached yet | `cannot_run` with the message. It never falls back to the internet |
+
+- **The commands** are `install --manifest <file>` for Install and
+  `upgrade --manifest <file>` for Upgrade, with `--scope machine --silent`
+  and the agreement flags. A lab probe as SYSTEM found that
+  `install --manifest` reinstalls the same version, and `upgrade --manifest`
+  answers "No available upgrade" (0x8A15002B), which already maps to
+  `converged`. Uninstall and the installed list do not change: winget
+  matches the installed package to the `winget` source by its uninstall
+  entry.
+- **The manifest names installers on the FOG server, over plain HTTP.**
+  winget checks each installer's `InstallerSha256` before it runs it, and
+  the manifest itself comes over the agent's authenticated channel. So a
+  changed file on the wire is refused.
+- **The manifest file lives in the state directory** (`winget-manifest`
+  under `st.Dir`), which only SYSTEM and Administrators can write. winget
+  installs what the manifest names as SYSTEM, so a user must not be able to
+  place or swap the file. The agent passes the file, not the folder: winget
+  reads every YAML file in a folder it is given. The file is removed after
+  the command.
+- **`--manifest` needs the `LocalManifestFiles` admin setting.** The agent
+  reads it with `winget settings export`. When it is off, the agent turns it
+  on for the one command and off again after. When an admin keeps it on, the
+  agent leaves it on. A reset that fails is reported in the details.
+
 ### Exclusive level
 
 The software policy carries an optional `manage` field. `"exclusive"` adds a

@@ -7,10 +7,12 @@ import (
 	"errors"
 	"fmt"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"runtime"
 	"strconv"
 	"strings"
+	"time"
 
 	"github.com/FOGProject/fog-agent/internal/procs"
 )
@@ -25,7 +27,19 @@ type Winget struct {
 	// resolved is the winget.exe that Available found by glob. Install,
 	// Upgrade, Uninstall and Installed use it and do not glob again.
 	resolved string
+	// ManifestDir is where a cached entry's manifest is written for one
+	// command: a folder under the agent's state directory, which only
+	// SYSTEM and Administrators can write (runSoftware sets it). winget
+	// installs what the manifest names as SYSTEM, so no user may place or
+	// swap a file there. Empty refuses every cached entry.
+	ManifestDir string
 }
+
+// WingetManifestDir is the ManifestDir folder under the state directory.
+const WingetManifestDir = "winget-manifest"
+
+// wingetLocalManifests is the winget admin setting that `--manifest` needs.
+const wingetLocalManifests = "LocalManifestFiles"
 
 // wingetUpdateNotApplicable is APPINSTALLER_CLI_ERROR_UPDATE_NOT_APPLICABLE
 // ("No applicable update found") from
@@ -271,15 +285,156 @@ func wingetOtherVersionInstalled(e Entry, installed map[string]string) bool {
 	return present && !sameVersion(have, e.Version)
 }
 
+// WingetManifestArgs is the command line a cached entry runs: verb is
+// install or upgrade, and file is the manifest the FOG server sent. A lab
+// probe as SYSTEM (fog-agent#62) found that install --manifest reinstalls
+// the same version, while upgrade --manifest answers "No available
+// upgrade" (0x8A15002B). So Install and Upgrade keep their own verbs, as
+// they do on the source path.
+func WingetManifestArgs(verb, file string, e Entry) []string {
+	args := []string{verb, "--manifest", file, "--scope", "machine", "--silent", "--accept-package-agreements", "--accept-source-agreements", "--disable-interactivity"}
+	return append(args, procs.SplitArgs(e.Args)...)
+}
+
+// wingetCacheNotReady is the answer to a cached entry the server has no
+// manifest for yet. It never falls back to the internet: the admin chose
+// the FOG server for this package. The bool is false for an entry with a
+// manifest or with no cache.
+func wingetCacheNotReady(e Entry) (Result, bool) {
+	if e.Cache == nil || e.Cache.Manifest != "" {
+		return Result{}, false
+	}
+	msg := strings.TrimSpace(e.Cache.Message)
+	if msg == "" {
+		msg = "the FOG server has not cached this package yet"
+	}
+	return Result{Status: StatusCannotRun, Details: "FOG server cache: " + msg}, true
+}
+
+// ParseLocalManifestSetting reads `winget settings export` and reports
+// whether the LocalManifestFiles admin setting is on.
+func ParseLocalManifestSetting(data []byte) (bool, error) {
+	var doc struct {
+		AdminSettings map[string]bool `json:"adminSettings"`
+	}
+	if err := json.Unmarshal(bytes.TrimPrefix(data, []byte("\xef\xbb\xbf")), &doc); err != nil {
+		return false, fmt.Errorf("winget settings export: %w", err)
+	}
+	if doc.AdminSettings == nil {
+		return false, errors.New("winget settings export: no adminSettings")
+	}
+	return doc.AdminSettings[wingetLocalManifests], nil
+}
+
+// wingetSettingsTimeout bounds each `winget settings` call, in seconds.
+const wingetSettingsTimeout = 60
+
+// allowLocalManifests turns LocalManifestFiles on for one cached command.
+// The returned func turns it back off, but only when this call turned it
+// on: an admin who keeps it on keeps it on. It returns why the reset
+// failed, or "".
+func (w *Winget) allowLocalManifests(ctx context.Context) (func() string, error) {
+	// Not runCmdIn: it merges stderr into the output, and the output here
+	// is JSON. stderr gets its own tail, for the error.
+	// The export gets its own bound; the enable below gets its own too.
+	exportCtx, cancel := context.WithTimeout(ctx, wingetSettingsTimeout*time.Second)
+	defer cancel()
+	out, errOut := procs.NewTail(MaxDetails), procs.NewTail(MaxDetails)
+	cmd := exec.CommandContext(exportCtx, w.path(), "settings", "export")
+	cmd.Dir = w.dir()
+	procs.Attach(cmd)
+	cmd.Stdout, cmd.Stderr = out, errOut
+	cmd.WaitDelay = 2 * time.Second
+	if err := cmd.Run(); err != nil {
+		if tail := strings.TrimSpace(firstLine(errOut.String())); tail != "" {
+			return nil, fmt.Errorf("winget settings export: %w: %s", err, tail)
+		}
+		return nil, fmt.Errorf("winget settings export: %w", err)
+	}
+	on, err := ParseLocalManifestSetting([]byte(out.String()))
+	if err != nil {
+		return nil, err
+	}
+	if on {
+		return func() string { return "" }, nil
+	}
+	r := runCmdIn(ctx, w.dir(), w.path(), wingetSettingsTimeout, "settings", "--enable", wingetLocalManifests)
+	if r.Status != "" || r.ExitCode != 0 {
+		return nil, fmt.Errorf("winget settings --enable %s: %s", wingetLocalManifests, strings.TrimSpace(firstLine(r.Details)))
+	}
+	return func() string {
+		// The command's own context may be done; the reset must still run.
+		r := runCmdIn(context.Background(), w.dir(), w.path(), wingetSettingsTimeout, "settings", "--disable", wingetLocalManifests)
+		if r.Status != "" || r.ExitCode != 0 {
+			return fmt.Sprintf("could not turn %s back off: %s", wingetLocalManifests, strings.TrimSpace(firstLine(r.Details)))
+		}
+		return ""
+	}, nil
+}
+
+// runCached runs verb (install or upgrade) from the manifest the FOG server
+// sent. The manifest names the installers on the FOG server, and winget
+// checks each one's SHA-256 before it runs it. A server warning (the cache
+// could not be refreshed) leads the details on every path, a refusal
+// included, so the admin sees it.
+func (w *Winget) runCached(ctx context.Context, verb string, e Entry) Result {
+	r := w.runManifest(ctx, verb, e)
+	if msg := strings.TrimSpace(e.Cache.Message); msg != "" {
+		r.Details = procs.Clip("FOG server cache: "+msg+"\n"+r.Details, MaxDetails)
+	}
+	return r
+}
+
+// runManifest writes the manifest, allows local manifests, and runs verb.
+func (w *Winget) runManifest(ctx context.Context, verb string, e Entry) Result {
+	dir := w.ManifestDir
+	if dir == "" {
+		return Result{Status: StatusCannotRun, Details: "FOG server cache: no protected folder for the manifest"}
+	}
+	if err := os.MkdirAll(dir, 0o700); err != nil {
+		return Result{Status: StatusCannotRun, Details: "FOG server cache: " + err.Error()}
+	}
+	// One file, named per entry, passed by path: winget reads every YAML
+	// in a folder it is given, so it is never given the folder.
+	file := filepath.Join(dir, fmt.Sprintf("entry-%d.yaml", e.ID))
+	if err := os.WriteFile(file, []byte(e.Cache.Manifest), 0o600); err != nil {
+		return Result{Status: StatusCannotRun, Details: "FOG server cache: " + err.Error()}
+	}
+	defer os.Remove(file)
+	restore, err := w.allowLocalManifests(ctx)
+	if err != nil {
+		return Result{Status: StatusCannotRun, Details: "FOG server cache: " + err.Error()}
+	}
+	r := runCmdIn(ctx, w.dir(), w.path(), e.Timeout, WingetManifestArgs(verb, file, e)...)
+	if why := restore(); why != "" {
+		r.Details = procs.Clip(r.Details+"\nFOG server cache: "+why, MaxDetails)
+	}
+	return r
+}
+
+// wingetRun runs one install or upgrade: from the FOG server's manifest
+// when the entry is cached, from its source otherwise.
+func (w *Winget) wingetRun(ctx context.Context, verb string, e Entry, sourceArgs []string) Result {
+	if e.Cache != nil {
+		return w.runCached(ctx, verb, e)
+	}
+	return runCmdIn(ctx, w.dir(), w.path(), e.Timeout, sourceArgs...)
+}
+
 // Install implements Backend. A pinned entry installs with --version, so
 // there is no refusePin here. When winget refuses to move to the pin and
 // another version is installed, that version is removed and the pinned
-// install runs again. Otherwise winget's own result is reported.
+// install runs again. Otherwise winget's own result is reported. A cached
+// entry installs from the FOG server's manifest, which holds the pinned
+// version when the entry is pinned.
 func (w *Winget) Install(ctx context.Context, e Entry) Result {
 	if r, refused := refuseMsstore(e); refused {
 		return r
 	}
-	r := runCmdIn(ctx, w.dir(), w.path(), e.Timeout, WingetInstallArgs(e)...)
+	if r, notReady := wingetCacheNotReady(e); notReady {
+		return r
+	}
+	r := w.wingetRun(ctx, "install", e, WingetInstallArgs(e))
 	if !wingetPinRefused(e, r) {
 		return r
 	}
@@ -290,13 +445,18 @@ func (w *Winget) Install(ctx context.Context, e Entry) Result {
 		return r
 	}
 	u := w.Uninstall(ctx, e)
-	details := "install --version: " + r.Details + "\nuninstall: " + u.Details
+	// Label each step by the command that ran.
+	label := "install --version: "
+	if e.Cache != nil {
+		label = "install --manifest: "
+	}
+	details := label + r.Details + "\nuninstall: " + u.Details
 	if u.Status != "" || u.ExitCode != 0 {
 		u.Details = procs.Clip(details, MaxDetails)
 		return u
 	}
-	r = runCmdIn(ctx, w.dir(), w.path(), e.Timeout, WingetInstallArgs(e)...)
-	r.Details = procs.Clip(details+"\ninstall --version: "+r.Details, MaxDetails)
+	r = w.wingetRun(ctx, "install", e, WingetInstallArgs(e))
+	r.Details = procs.Clip(details+"\n"+label+r.Details, MaxDetails)
 	return r
 }
 
@@ -305,7 +465,10 @@ func (w *Winget) Upgrade(ctx context.Context, e Entry) Result {
 	if r, refused := refuseMsstore(e); refused {
 		return r
 	}
-	r := runCmdIn(ctx, w.dir(), w.path(), e.Timeout, WingetUpgradeArgs(e)...)
+	if r, notReady := wingetCacheNotReady(e); notReady {
+		return r
+	}
+	r := w.wingetRun(ctx, "upgrade", e, WingetUpgradeArgs(e))
 	if r.Status == "" {
 		r.ExitCode = wingetUpgradeExit(r.ExitCode)
 	}

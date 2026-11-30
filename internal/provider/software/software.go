@@ -29,6 +29,19 @@ type Entry struct {
 	// StopSnapins: when this entry does not succeed, the host's snapin queue
 	// waits. An older server omits it, which reads false.
 	StopSnapins bool `json:"stop_snapins"`
+	// Cache is set only on a winget entry whose installer the FOG server
+	// caches (fogproject#2236). An older server omits it, and the entry
+	// installs from its source as before.
+	Cache *Cache `json:"cache,omitempty"`
+}
+
+// Cache is the FOG server's cached copy of a winget entry. A non-empty
+// Manifest means install from it. Message never blocks an install: with a
+// Manifest it is a warning (the server could not check for a newer
+// version), and without one it is why the entry cannot run yet.
+type Cache struct {
+	Manifest string `json:"manifest"`
+	Message  string `json:"message,omitempty"`
 }
 
 // Policy is the software block of the desired state.

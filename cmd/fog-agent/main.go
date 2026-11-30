@@ -1355,6 +1355,11 @@ func runSoftware(ctx context.Context, st *enroll.State, client *enroll.Client, r
 			}
 			continue
 		}
+		// A cached winget entry writes the FOG server's manifest into the
+		// state directory, which only SYSTEM and Administrators can write.
+		if w, ok := b.(*software.Winget); ok {
+			w.ManifestDir = filepath.Join(st.Dir, software.WingetManifestDir)
+		}
 		if ok, _ := b.Available(); !ok {
 			missing = append(missing, name)
 		}

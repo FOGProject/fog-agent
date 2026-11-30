@@ -2,6 +2,7 @@ package software
 
 import (
 	"context"
+	"encoding/json"
 	"os"
 	"path/filepath"
 	"reflect"
@@ -276,5 +277,201 @@ func TestWingetInstalledShim(t *testing.T) {
 	}
 	if _, err := os.Stat(lines[1]); !os.IsNotExist(err) {
 		t.Errorf("export file %q left behind: %v", lines[1], err)
+	}
+}
+
+func TestWingetManifestArgs(t *testing.T) {
+	e := Entry{Package: "PuTTY.PuTTY", Args: "--override x"}
+	got := WingetManifestArgs("upgrade", `C:\state\winget-manifest\entry-7.yaml`, e)
+	want := []string{"upgrade", "--manifest", `C:\state\winget-manifest\entry-7.yaml`, "--scope", "machine", "--silent", "--accept-package-agreements", "--accept-source-agreements", "--disable-interactivity", "--override", "x"}
+	if !reflect.DeepEqual(got, want) {
+		t.Errorf("got %q\nwant %q", got, want)
+	}
+}
+
+// A cached entry with no manifest never runs winget and never falls back to
+// the internet: it reports cannot_run with the server's reason.
+func TestWingetCacheNotReady(t *testing.T) {
+	w := &Winget{Path: "/nonexistent/winget.exe", ManifestDir: t.TempDir()}
+	ctx := context.Background()
+	for msg, want := range map[string]string{
+		"index unreachable": "FOG server cache: index unreachable",
+		"":                  "FOG server cache: the FOG server has not cached this package yet",
+	} {
+		e := Entry{Package: "PuTTY.PuTTY", Cache: &Cache{Message: msg}}
+		for name, r := range map[string]Result{"install": w.Install(ctx, e), "upgrade": w.Upgrade(ctx, e)} {
+			if r.Status != StatusCannotRun || r.Details != want {
+				t.Errorf("%s %q: got %s %q, want cannot_run %q", name, msg, r.Status, r.Details, want)
+			}
+		}
+	}
+}
+
+func TestParseLocalManifestSetting(t *testing.T) {
+	on := `{"$schema":"x","adminSettings":{"LocalManifestFiles":true,"InstallerHashOverride":false}}`
+	off := "\xef\xbb\xbf" + `{"adminSettings":{"LocalManifestFiles":false}}`
+	if got, err := ParseLocalManifestSetting([]byte(on)); err != nil || !got {
+		t.Errorf("on: %v %v", got, err)
+	}
+	if got, err := ParseLocalManifestSetting([]byte(off)); err != nil || got {
+		t.Errorf("off: %v %v", got, err)
+	}
+	for _, bad := range []string{"not json", `{"userSettingsFile":"x"}`} {
+		if _, err := ParseLocalManifestSetting([]byte(bad)); err == nil {
+			t.Errorf("%q: want an error", bad)
+		}
+	}
+}
+
+// wingetCacheShim writes a shell winget that logs each call, answers
+// `settings export` with LocalManifestFiles set to the value of on, and logs
+// the manifest it is handed so the test sees what winget read.
+func wingetCacheShim(t *testing.T, on bool) (shim, log string) {
+	t.Helper()
+	if runtime.GOOS == "windows" {
+		t.Skip("the shim is a shell script")
+	}
+	shim = filepath.Join(t.TempDir(), "winget")
+	log = filepath.Join(t.TempDir(), "log")
+	state := "false"
+	if on {
+		state = "true"
+	}
+	script := "#!/bin/sh\necho \"$*\" >> " + log + "\n" +
+		"if [ \"$1 $2\" = \"settings export\" ]; then echo '{\"adminSettings\":{\"LocalManifestFiles\":" + state + "}}'; fi\n" +
+		"if [ \"$2\" = \"--manifest\" ]; then echo \"manifest: $(cat \"$3\")\" >> " + log + "; echo installed; fi\n"
+	if err := os.WriteFile(shim, []byte(script), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	return shim, log
+}
+
+// A cached install turns LocalManifestFiles on, installs from the manifest
+// file (never the folder), removes the file, and turns the setting back off.
+// The server's warning leads the details.
+func TestWingetCachedInstallShim(t *testing.T) {
+	shim, log := wingetCacheShim(t, false)
+	dir := t.TempDir()
+	w := &Winget{Path: shim, ManifestDir: filepath.Join(dir, WingetManifestDir)}
+	e := Entry{ID: 7, Package: "PuTTY.PuTTY", Cache: &Cache{Manifest: "PackageIdentifier: PuTTY.PuTTY", Message: "could not check for a newer version"}}
+	r := w.Install(context.Background(), e)
+	if r.Status != "" || r.ExitCode != 0 {
+		t.Fatalf("got %s %d %q", r.Status, r.ExitCode, r.Details)
+	}
+	if !strings.HasPrefix(r.Details, "FOG server cache: could not check for a newer version\n") {
+		t.Errorf("the warning does not lead the details: %q", r.Details)
+	}
+	data, err := os.ReadFile(log)
+	if err != nil {
+		t.Fatal(err)
+	}
+	file := filepath.Join(dir, WingetManifestDir, "entry-7.yaml")
+	want := []string{
+		"settings export",
+		"settings --enable LocalManifestFiles",
+		"install --manifest " + file + " --scope machine --silent --accept-package-agreements --accept-source-agreements --disable-interactivity",
+		"manifest: PackageIdentifier: PuTTY.PuTTY",
+		"settings --disable LocalManifestFiles",
+	}
+	if got := strings.Split(strings.TrimSpace(string(data)), "\n"); !reflect.DeepEqual(got, want) {
+		t.Errorf("calls\n got %q\nwant %q", got, want)
+	}
+	if _, err := os.Stat(file); !os.IsNotExist(err) {
+		t.Errorf("manifest %q left behind: %v", file, err)
+	}
+}
+
+// When an admin already turned LocalManifestFiles on, the agent leaves it
+// on: no enable, no disable. An upgrade uses upgrade --manifest.
+func TestWingetCachedUpgradeKeepsSettingOn(t *testing.T) {
+	shim, log := wingetCacheShim(t, true)
+	w := &Winget{Path: shim, ManifestDir: t.TempDir()}
+	e := Entry{ID: 3, Package: "PuTTY.PuTTY", Version: VersionLatest, Cache: &Cache{Manifest: "m"}}
+	if r := w.Upgrade(context.Background(), e); r.Status != "" || strings.HasPrefix(r.Details, "FOG server cache") {
+		t.Fatalf("got %s %q", r.Status, r.Details)
+	}
+	data, _ := os.ReadFile(log)
+	got := string(data)
+	if strings.Contains(got, "settings --enable") || strings.Contains(got, "settings --disable") {
+		t.Errorf("touched a setting the admin keeps on:\n%s", got)
+	}
+	if !strings.Contains(got, "upgrade --manifest ") {
+		t.Errorf("no upgrade --manifest:\n%s", got)
+	}
+}
+
+// Without a protected folder a cached entry refuses: the manifest must
+// never land where a user could place or swap it.
+func TestWingetCachedNeedsManifestDir(t *testing.T) {
+	w := &Winget{Path: "/nonexistent/winget.exe"}
+	r := w.Install(context.Background(), Entry{ID: 1, Package: "PuTTY.PuTTY", Cache: &Cache{Manifest: "m"}})
+	if r.Status != StatusCannotRun || r.Details != "FOG server cache: no protected folder for the manifest" {
+		t.Errorf("got %s %q", r.Status, r.Details)
+	}
+}
+
+// An older server sends no cache key, and the entry keeps the source path.
+func TestEntryCacheJSON(t *testing.T) {
+	var with, without Entry
+	if err := json.Unmarshal([]byte(`{"package":"a","cache":{"manifest":"m","message":"w"}}`), &with); err != nil {
+		t.Fatal(err)
+	}
+	if err := json.Unmarshal([]byte(`{"package":"a"}`), &without); err != nil {
+		t.Fatal(err)
+	}
+	if with.Cache == nil || with.Cache.Manifest != "m" || with.Cache.Message != "w" || without.Cache != nil {
+		t.Errorf("with %+v, without %+v", with.Cache, without.Cache)
+	}
+}
+
+// The server's warning survives a refusal: a host that cannot install from
+// the cache still says the cache is stale.
+func TestWingetCachedRefusalKeepsWarning(t *testing.T) {
+	w := &Winget{Path: "/nonexistent/winget.exe"}
+	r := w.Install(context.Background(), Entry{ID: 1, Package: "PuTTY.PuTTY", Cache: &Cache{Manifest: "m", Message: "index unreachable"}})
+	want := "FOG server cache: index unreachable\nFOG server cache: no protected folder for the manifest"
+	if r.Status != StatusCannotRun || r.Details != want {
+		t.Errorf("got %s %q, want cannot_run %q", r.Status, r.Details, want)
+	}
+}
+
+// A reset that fails is reported, not dropped: the setting stays on, and the
+// admin must be able to see that.
+func TestWingetCachedReportsFailedReset(t *testing.T) {
+	shim, _ := wingetCacheShim(t, false)
+	data, err := os.ReadFile(shim)
+	if err != nil {
+		t.Fatal(err)
+	}
+	script := strings.Replace(string(data), "#!/bin/sh\n", "#!/bin/sh\nif [ \"$2\" = \"--disable\" ]; then echo 'access denied'; exit 1; fi\n", 1)
+	if err := os.WriteFile(shim, []byte(script), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	w := &Winget{Path: shim, ManifestDir: t.TempDir()}
+	r := w.Install(context.Background(), Entry{ID: 2, Package: "PuTTY.PuTTY", Cache: &Cache{Manifest: "m"}})
+	if !strings.HasSuffix(r.Details, "\nFOG server cache: could not turn LocalManifestFiles back off: access denied") {
+		t.Errorf("details %q", r.Details)
+	}
+}
+
+// A settings export that fails refuses the entry with winget's own stderr
+// line, and the manifest never runs.
+func TestWingetCachedExportFails(t *testing.T) {
+	shim, log := wingetCacheShim(t, false)
+	data, err := os.ReadFile(shim)
+	if err != nil {
+		t.Fatal(err)
+	}
+	script := strings.Replace(string(data), "#!/bin/sh\n", "#!/bin/sh\nif [ \"$2\" = \"export\" ]; then echo 'settings store locked' >&2; exit 1; fi\n", 1)
+	if err := os.WriteFile(shim, []byte(script), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	w := &Winget{Path: shim, ManifestDir: t.TempDir()}
+	r := w.Install(context.Background(), Entry{ID: 4, Package: "PuTTY.PuTTY", Cache: &Cache{Manifest: "m"}})
+	if r.Status != StatusCannotRun || !strings.HasSuffix(r.Details, ": settings store locked") {
+		t.Errorf("got %s %q", r.Status, r.Details)
+	}
+	if calls, _ := os.ReadFile(log); strings.Contains(string(calls), "--manifest") {
+		t.Errorf("the manifest ran after a failed export:\n%s", calls)
 	}
 }
