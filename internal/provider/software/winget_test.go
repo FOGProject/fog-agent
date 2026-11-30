@@ -324,8 +324,8 @@ func TestParseLocalManifestSetting(t *testing.T) {
 }
 
 // wingetCacheShim writes a shell winget that logs each call, answers
-// `settings export` with LocalManifestFiles set to on, and logs the
-// manifest it is handed so the test sees what winget read.
+// `settings export` with LocalManifestFiles set to the value of on, and logs
+// the manifest it is handed so the test sees what winget read.
 func wingetCacheShim(t *testing.T, on bool) (shim, log string) {
 	t.Helper()
 	if runtime.GOOS == "windows" {
@@ -421,5 +421,35 @@ func TestEntryCacheJSON(t *testing.T) {
 	}
 	if with.Cache == nil || with.Cache.Manifest != "m" || with.Cache.Message != "w" || without.Cache != nil {
 		t.Errorf("with %+v, without %+v", with.Cache, without.Cache)
+	}
+}
+
+// The server's warning survives a refusal: a host that cannot install from
+// the cache still says the cache is stale.
+func TestWingetCachedRefusalKeepsWarning(t *testing.T) {
+	w := &Winget{Path: "/nonexistent/winget.exe"}
+	r := w.Install(context.Background(), Entry{ID: 1, Package: "PuTTY.PuTTY", Cache: &Cache{Manifest: "m", Message: "index unreachable"}})
+	want := "FOG server cache: index unreachable\nFOG server cache: no protected folder for the manifest"
+	if r.Status != StatusCannotRun || r.Details != want {
+		t.Errorf("got %s %q, want cannot_run %q", r.Status, r.Details, want)
+	}
+}
+
+// A reset that fails is reported, not dropped: the setting stays on, and the
+// admin must be able to see that.
+func TestWingetCachedReportsFailedReset(t *testing.T) {
+	shim, _ := wingetCacheShim(t, false)
+	data, err := os.ReadFile(shim)
+	if err != nil {
+		t.Fatal(err)
+	}
+	script := strings.Replace(string(data), "#!/bin/sh\n", "#!/bin/sh\nif [ \"$2\" = \"--disable\" ]; then echo 'access denied'; exit 1; fi\n", 1)
+	if err := os.WriteFile(shim, []byte(script), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	w := &Winget{Path: shim, ManifestDir: t.TempDir()}
+	r := w.Install(context.Background(), Entry{ID: 2, Package: "PuTTY.PuTTY", Cache: &Cache{Manifest: "m"}})
+	if !strings.HasSuffix(r.Details, "\nFOG server cache: could not turn LocalManifestFiles back off: access denied") {
+		t.Errorf("details %q", r.Details)
 	}
 }

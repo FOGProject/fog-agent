@@ -243,7 +243,7 @@ uses the source path above.
 | `cache` | Meaning | The agent |
 |---|---|---|
 | `{"manifest": "<yaml>"}` | Cached and current | Installs from the manifest |
-| `{"manifest": "<yaml>", "message": "<text>"}` | The server's last check failed. This is the last good version. | Installs from the manifest. The message leads the details |
+| `{"manifest": "<yaml>", "message": "<text>"}` | The server's last check failed. This is the last good version. | Installs from the manifest. The message is in the details, a refusal's included |
 | `{"manifest": "", "message": "<text>"}` | Not cached yet | `cannot_run` with the message. It never falls back to the internet |
 
 - **The commands** are `install --manifest <file>` for Install and
@@ -267,7 +267,7 @@ uses the source path above.
 - **`--manifest` needs the `LocalManifestFiles` admin setting.** The agent
   reads it with `winget settings export`. When it is off, the agent turns it
   on for the one command and off again after. When an admin keeps it on, the
-  agent leaves it on.
+  agent leaves it on. A reset that fails is reported in the details.
 
 ### Exclusive level
 

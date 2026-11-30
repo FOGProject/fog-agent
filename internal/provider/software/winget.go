@@ -12,6 +12,7 @@ import (
 	"runtime"
 	"strconv"
 	"strings"
+	"time"
 
 	"github.com/FOGProject/fog-agent/internal/procs"
 )
@@ -325,40 +326,63 @@ func ParseLocalManifestSetting(data []byte) (bool, error) {
 	return doc.AdminSettings[wingetLocalManifests], nil
 }
 
+// wingetSettingsTimeout bounds each `winget settings` call, in seconds.
+const wingetSettingsTimeout = 60
+
 // allowLocalManifests turns LocalManifestFiles on for one cached command.
 // The returned func turns it back off, but only when this call turned it
-// on: an admin who keeps it on keeps it on.
-func (w *Winget) allowLocalManifests(ctx context.Context) (func(), error) {
-	out := procs.NewTail(MaxDetails)
+// on: an admin who keeps it on keeps it on. It returns why the reset
+// failed, or "".
+func (w *Winget) allowLocalManifests(ctx context.Context) (func() string, error) {
+	// Not runCmdIn: it merges stderr into the output, and the output here
+	// is JSON. stderr gets its own tail, for the error.
+	ctx, cancel := context.WithTimeout(ctx, wingetSettingsTimeout*time.Second)
+	defer cancel()
+	out, errOut := procs.NewTail(MaxDetails), procs.NewTail(MaxDetails)
 	cmd := exec.CommandContext(ctx, w.path(), "settings", "export")
 	cmd.Dir = w.dir()
 	procs.Attach(cmd)
-	cmd.Stdout = out
+	cmd.Stdout, cmd.Stderr = out, errOut
+	cmd.WaitDelay = 2 * time.Second
 	if err := cmd.Run(); err != nil {
-		return nil, fmt.Errorf("winget settings export: %w", err)
+		return nil, fmt.Errorf("winget settings export: %w %s", err, strings.TrimSpace(firstLine(errOut.String())))
 	}
 	on, err := ParseLocalManifestSetting([]byte(out.String()))
 	if err != nil {
 		return nil, err
 	}
 	if on {
-		return func() {}, nil
+		return func() string { return "" }, nil
 	}
-	r := runCmdIn(ctx, w.dir(), w.path(), 60, "settings", "--enable", wingetLocalManifests)
+	r := runCmdIn(ctx, w.dir(), w.path(), wingetSettingsTimeout, "settings", "--enable", wingetLocalManifests)
 	if r.Status != "" || r.ExitCode != 0 {
 		return nil, fmt.Errorf("winget settings --enable %s: %s", wingetLocalManifests, strings.TrimSpace(firstLine(r.Details)))
 	}
-	return func() {
+	return func() string {
 		// The command's own context may be done; the reset must still run.
-		runCmdIn(context.Background(), w.dir(), w.path(), 60, "settings", "--disable", wingetLocalManifests)
+		r := runCmdIn(context.Background(), w.dir(), w.path(), wingetSettingsTimeout, "settings", "--disable", wingetLocalManifests)
+		if r.Status != "" || r.ExitCode != 0 {
+			return fmt.Sprintf("could not turn %s back off: %s", wingetLocalManifests, strings.TrimSpace(firstLine(r.Details)))
+		}
+		return ""
 	}, nil
 }
 
 // runCached runs verb (install or upgrade) from the manifest the FOG server
 // sent. The manifest names the installers on the FOG server, and winget
 // checks each one's SHA-256 before it runs it. A server warning (the cache
-// could not be refreshed) leads the details, so the admin sees it.
+// could not be refreshed) leads the details on every path, a refusal
+// included, so the admin sees it.
 func (w *Winget) runCached(ctx context.Context, verb string, e Entry) Result {
+	r := w.runManifest(ctx, verb, e)
+	if msg := strings.TrimSpace(e.Cache.Message); msg != "" {
+		r.Details = procs.Clip("FOG server cache: "+msg+"\n"+r.Details, MaxDetails)
+	}
+	return r
+}
+
+// runManifest writes the manifest, allows local manifests, and runs verb.
+func (w *Winget) runManifest(ctx context.Context, verb string, e Entry) Result {
 	dir := w.ManifestDir
 	if dir == "" {
 		return Result{Status: StatusCannotRun, Details: "FOG server cache: no protected folder for the manifest"}
@@ -377,10 +401,9 @@ func (w *Winget) runCached(ctx context.Context, verb string, e Entry) Result {
 	if err != nil {
 		return Result{Status: StatusCannotRun, Details: "FOG server cache: " + err.Error()}
 	}
-	defer restore()
 	r := runCmdIn(ctx, w.dir(), w.path(), e.Timeout, WingetManifestArgs(verb, file, e)...)
-	if msg := strings.TrimSpace(e.Cache.Message); msg != "" {
-		r.Details = procs.Clip("FOG server cache: "+msg+"\n"+r.Details, MaxDetails)
+	if why := restore(); why != "" {
+		r.Details = procs.Clip(r.Details+"\nFOG server cache: "+why, MaxDetails)
 	}
 	return r
 }
@@ -418,13 +441,18 @@ func (w *Winget) Install(ctx context.Context, e Entry) Result {
 		return r
 	}
 	u := w.Uninstall(ctx, e)
-	details := "install --version: " + r.Details + "\nuninstall: " + u.Details
+	// Label each step by the command that ran.
+	label := "install --version: "
+	if e.Cache != nil {
+		label = "install --manifest: "
+	}
+	details := label + r.Details + "\nuninstall: " + u.Details
 	if u.Status != "" || u.ExitCode != 0 {
 		u.Details = procs.Clip(details, MaxDetails)
 		return u
 	}
 	r = w.wingetRun(ctx, "install", e, WingetInstallArgs(e))
-	r.Details = procs.Clip(details+"\ninstall --version: "+r.Details, MaxDetails)
+	r.Details = procs.Clip(details+"\n"+label+r.Details, MaxDetails)
 	return r
 }
 
