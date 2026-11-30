@@ -1201,8 +1201,8 @@ func reconcile(ctx context.Context, st *enroll.State, client *enroll.Client, des
 	// It runs whether or not a provider failed above: a broken print
 	// queue must not be able to hold up a security update.
 	if desired.Update != nil && has(desired.Capabilities, "update") {
-		if updateYieldsToReboot(st.Config.PendingReboot) {
-			// Yield. The machine is going down anyway and the agent
+		if updateYieldsFor(st) {
+			// Yield. The machine is going down this poll and the agent
 			// comes back with it; doing both means two restarts and a
 			// window where a half-applied update meets a reboot.
 			out.say("update: deferred, a reboot is pending")
@@ -1696,26 +1696,33 @@ var coordinateWindows = runtime.GOOS == "windows"
 var rebootUsers = reboot.LoggedIn
 var requestReboot = reboot.Execute
 
+// rebootableReasons is the pending reasons the coordinator may act on, and
+// the directory-rejoin marker it loaded (nil off Windows). The coordinator
+// and the update gate both start here, so the gate never yields to a reason
+// the coordinator drops.
+func rebootableReasons(st *enroll.State, windows bool) ([]reboot.Reason, *directoryjoin.Attempt) {
+	if !windows {
+		return st.Config.PendingReboot, nil
+	}
+	attempt, markerErr := directoryjoin.LoadAttempt(st.Dir)
+	var pending []reboot.Reason
+	for _, reason := range st.Config.PendingReboot {
+		// A completed/archived operation cannot authorize another reboot.
+		// Only an unrequested awaiting_reboot latch can be acquired below.
+		if reason.Source == reboot.SourceDirectoryRejoin && (markerErr != nil || attempt == nil || attempt.Phase != "awaiting_reboot" || attempt.RebootRequested) {
+			continue
+		}
+		pending = append(pending, reason)
+	}
+	return pending, attempt
+}
+
 func coordinateForPlatform(ctx context.Context, st *enroll.State, client *enroll.Client, out *sayer, windows bool) error {
 	if len(st.Config.PendingReboot) == 0 {
 		return nil
 	}
-	pending := st.Config.PendingReboot
-	var attempt *directoryjoin.Attempt
+	pending, attempt := rebootableReasons(st, windows)
 	var rejoinRebootClaimed bool
-	if windows {
-		var markerErr error
-		attempt, markerErr = directoryjoin.LoadAttempt(st.Dir)
-		pending = nil
-		for _, reason := range st.Config.PendingReboot {
-			// A completed/archived operation cannot authorize another reboot.
-			// Only an unrequested awaiting_reboot latch can be acquired below.
-			if reason.Source == reboot.SourceDirectoryRejoin && (markerErr != nil || attempt == nil || attempt.Phase != "awaiting_reboot" || attempt.RebootRequested) {
-				continue
-			}
-			pending = append(pending, reason)
-		}
-	}
 	users, err := rebootUsers()
 	if err != nil {
 		return err
@@ -1887,19 +1894,42 @@ func planReboot(pending []reboot.Reason, findErr error) (act, withheld []reboot.
 	return reboot.Drop(pending, reboot.SourceTask), withheld, netbootRefusal(findErr)
 }
 
+// updateYieldsFor is the update gate on this agent's own state: the
+// coordinator's filter, then its policy.
+func updateYieldsFor(st *enroll.State) bool {
+	pending, _ := rebootableReasons(st, coordinateWindows)
+	return updateYieldsToReboot(pending, reboot.Policy{Grace: st.Config.RebootGrace})
+}
+
 // updateYieldsToReboot reports whether the pending reasons hold an update
 // back. Only a reason the coordinator will act on counts. A task reason
 // that planReboot withholds never reboots the machine, so yielding to it
 // would defer the update for as long as the task stays queued -- including
 // the update that fixes the withholding (issue #64: v0.1.30 could not
 // update to the Lenovo fix while its task was stuck).
-func updateYieldsToReboot(pending []reboot.Reason) bool {
-	if !hasTaskReason(pending) {
-		return len(pending) > 0
+//
+// The same holds for a reason that waits for a logged-in user: the
+// machine is not going down this poll, and a user who stays signed in for
+// days would otherwise hold back every update, security fixes included.
+// So the gate yields only when reboot.Decide would reboot now, which is
+// what the coordinator does next in this same poll.
+func updateYieldsToReboot(pending []reboot.Reason, policy reboot.Policy) bool {
+	act := pending
+	if hasTaskReason(pending) {
+		_, findErr := findNetboot()
+		act, _, _ = planReboot(pending, findErr)
 	}
-	_, findErr := findNetboot()
-	act, _, _ := planReboot(pending, findErr)
-	return len(act) > 0
+	if len(act) == 0 {
+		return false
+	}
+	users, err := rebootUsers()
+	if err != nil {
+		// The coordinator cannot reboot without a user count either; it
+		// returns this error and does nothing. So nothing to yield to.
+		return false
+	}
+	// The coordinator's own policy, so the two decisions cannot drift.
+	return reboot.Decide(act, users, policy).Reboot
 }
 
 // hasTaskReason reports whether a FOG task is among the reasons: the one
