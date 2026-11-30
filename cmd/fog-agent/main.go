@@ -1201,7 +1201,7 @@ func reconcile(ctx context.Context, st *enroll.State, client *enroll.Client, des
 	// It runs whether or not a provider failed above: a broken print
 	// queue must not be able to hold up a security update.
 	if desired.Update != nil && has(desired.Capabilities, "update") {
-		if len(st.Config.PendingReboot) > 0 {
+		if updateYieldsToReboot(st.Config.PendingReboot) {
 			// Yield. The machine is going down anyway and the agent
 			// comes back with it; doing both means two restarts and a
 			// window where a half-applied update meets a reboot.
@@ -1885,6 +1885,21 @@ func planReboot(pending []reboot.Reason, findErr error) (act, withheld []reboot.
 		return pending, nil, ""
 	}
 	return reboot.Drop(pending, reboot.SourceTask), withheld, netbootRefusal(findErr)
+}
+
+// updateYieldsToReboot reports whether the pending reasons hold an update
+// back. Only a reason the coordinator will act on counts. A task reason
+// that planReboot withholds never reboots the machine, so yielding to it
+// would defer the update for as long as the task stays queued -- including
+// the update that fixes the withholding (issue #64: v0.1.30 could not
+// update to the Lenovo fix while its task was stuck).
+func updateYieldsToReboot(pending []reboot.Reason) bool {
+	if !hasTaskReason(pending) {
+		return len(pending) > 0
+	}
+	_, findErr := findNetboot()
+	act, _, _ := planReboot(pending, findErr)
+	return len(act) > 0
 }
 
 // hasTaskReason reports whether a FOG task is among the reasons: the one

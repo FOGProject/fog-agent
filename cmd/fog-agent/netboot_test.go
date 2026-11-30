@@ -186,3 +186,37 @@ func TestFindNetbootIsSwappable(t *testing.T) {
 		t.Fatalf("findNetboot() = %v, %v", got, err)
 	}
 }
+
+// A task reason that is withheld never reboots the machine. If the update
+// yielded to it, a host whose firmware has no armable entry could never
+// take the update that fixes that (issue #64).
+func TestAWithheldTaskDoesNotHoldBackAnUpdate(t *testing.T) {
+	old := findNetboot
+	t.Cleanup(func() { findNetboot = old })
+
+	findNetboot = func() (netboot.Option, error) { return netboot.Option{}, netboot.ErrNoOption }
+	if updateYieldsToReboot([]reboot.Reason{taskReason(21)}) {
+		t.Error("an update yields to a task reboot that is withheld and will never happen")
+	}
+	if !updateYieldsToReboot([]reboot.Reason{taskReason(21), namedReason("software")}) {
+		t.Error("an update did not yield to a non-task reboot that still happens")
+	}
+
+	findNetboot = func() (netboot.Option, error) { return netboot.Option{Number: 0x20}, nil }
+	if !updateYieldsToReboot([]reboot.Reason{taskReason(21)}) {
+		t.Error("an update did not yield to an armed task reboot")
+	}
+
+	// BIOS, or a failed firmware read: the coordinator still reboots
+	// unarmed (withholdsTask is false), so the update must yield.
+	for _, err := range []error{netboot.ErrUnsupported, errors.New("BootOrder unreadable")} {
+		findNetboot = func() (netboot.Option, error) { return netboot.Option{}, err }
+		if !updateYieldsToReboot([]reboot.Reason{taskReason(21)}) {
+			t.Errorf("%v: an update did not yield to a task reboot that still happens", err)
+		}
+	}
+
+	if updateYieldsToReboot(nil) {
+		t.Error("an update yields with no reboot pending")
+	}
+}

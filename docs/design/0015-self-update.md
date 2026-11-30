@@ -731,7 +731,7 @@ any of these hold:
 |---|---|
 | A snapin payload is downloaded or running | The child process is in its own process group and survives the agent dying. The task row stays "in progress" server-side and its result is never reported, so the job hangs until an admin cancels it. This is the one that would actually hurt |
 | A software entry is mid-install | Same shape. `choco` finishing after the agent is gone leaves `softwareStatus` stale |
-| The reboot coordinator is about to act | Doing both means two restarts and a window where a half-applied update meets a reboot. **The update yields to a pending reboot** — the reboot restarts the agent anyway, and the update happens after the machine is back |
+| The reboot coordinator is about to act | Doing both means two restarts and a window where a half-applied update meets a reboot. **The update yields to a pending reboot** — the reboot restarts the agent anyway, and the update happens after the machine is back. Only a reason the coordinator will act on counts: a task reboot withheld because no network entry can be armed (design 0013) never happens, so the update does not yield to it (issue #64) |
 | A directory join is underway | It carries a credential and it is not idempotent midway |
 
 What is safe:
