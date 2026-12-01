@@ -33,10 +33,7 @@ func (e *unreachableError) Unwrap() error { return e.err }
 // reach, and returns it unchanged otherwise (a TLS failure, a canceled
 // context, anything this does not recognize).
 func explainUnreachable(err error, target string) error {
-	host := target
-	if u, perr := url.Parse(target); perr == nil && u.Host != "" {
-		host = u.Host
-	}
+	host := serverHost(target)
 	var dnsErr *net.DNSError
 	var errno syscall.Errno
 	msg := ""
@@ -57,6 +54,15 @@ func explainUnreachable(err error, target string) error {
 		return err
 	}
 	return &unreachableError{msg: msg, err: err}
+}
+
+// serverHost is the host:port of a server URL, the form the messages name.
+// A target that does not parse is returned as it is.
+func serverHost(target string) string {
+	if u, err := url.Parse(target); err == nil && u.Host != "" {
+		return u.Host
+	}
+	return target
 }
 
 // isTimeout is a dial or request that got no answer: http.Client.Timeout

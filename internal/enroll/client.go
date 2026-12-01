@@ -676,16 +676,52 @@ func (c *Client) Result(ctx context.Context, r ResultRequest) (string, error) {
 	return out.Outcome, nil
 }
 
+// payloadStall is how long a payload download may go without receiving a
+// byte before the agent gives up on it. A payload has no limit on its total
+// time: a multi-GB snapin over a slow link takes as long as it takes. The
+// client's own Timeout counts the whole body, so at 30 seconds it cut those
+// downloads off (issue #69). A server that stops sending still fails. A
+// variable only so a test can shorten it.
+var payloadStall = 2 * time.Minute
+
+// errpayloadStalled is the cancel cause when payloadStall expires.
+var errpayloadStalled = errors.New("payload stalled")
+
 // Payload streams the bytes behind one thing under a capability into w:
 // for "snapin", the file of one task, and fetching it is what marks the
 // task in progress on the server. One route for every kind of payload.
 func (c *Client) Payload(ctx context.Context, capability string, id int, w io.Writer) error {
+	// The stall timer covers the wait for the headers and every gap in
+	// the body. Each read that returns data restarts it.
+	ctx, cancel := context.WithCancelCause(ctx)
+	defer cancel(nil)
+	timer := time.AfterFunc(payloadStall, func() { cancel(errpayloadStalled) })
+	defer timer.Stop()
+	// stallError is the admin's message when the stall timer caused err,
+	// and nil when something else did.
+	stallError := func(err error) error {
+		if errors.Is(context.Cause(ctx), errpayloadStalled) {
+			return &unreachableError{
+				msg: fmt.Sprintf("%s payload: the FOG server at %s sent no data for %s. Check the network between this machine and the server, and the server's load.", capability, serverHost(c.ServerURL), payloadStall),
+				err: err,
+			}
+		}
+		return nil
+	}
+
 	hr, err := http.NewRequestWithContext(ctx, http.MethodGet, fmt.Sprintf("%s/agent/v1/payload/%s/%d", c.ServerURL, capability, id), nil)
 	if err != nil {
 		return err
 	}
-	resp, err := c.HTTP.Do(hr)
+	// A copy of the client with no Timeout. It shares the Transport, so the
+	// certificate and the connection pool are the same ones Poll uses.
+	hc := *c.HTTP
+	hc.Timeout = 0
+	resp, err := hc.Do(hr)
 	if err != nil {
+		if s := stallError(err); s != nil {
+			return s
+		}
 		return explainUnreachable(err, c.ServerURL)
 	}
 	defer resp.Body.Close()
@@ -696,8 +732,28 @@ func (c *Client) Payload(ctx context.Context, capability string, id int, w io.Wr
 		raw, _ := io.ReadAll(io.LimitReader(resp.Body, 4096))
 		return fmt.Errorf("%s payload: HTTP %d: %s", capability, resp.StatusCode, strings.TrimSpace(string(raw)))
 	}
-	_, err = io.Copy(w, resp.Body)
+	_, err = io.Copy(w, &stallReader{r: resp.Body, timer: timer})
+	if err != nil {
+		if s := stallError(err); s != nil {
+			return s
+		}
+	}
 	return err
+}
+
+// stallReader runs the stall timer only while a read waits on the server.
+// The time the writer takes (a disk, antivirus, the update pipe) is not the
+// server's stall, so the timer stops while the bytes are handed on.
+type stallReader struct {
+	r     io.Reader
+	timer *time.Timer
+}
+
+func (s *stallReader) Read(p []byte) (int, error) {
+	s.timer.Reset(payloadStall)
+	n, err := s.r.Read(p)
+	s.timer.Stop()
+	return n, err
 }
 
 // Outcomes the server hands back for a reported snapin task, from the
