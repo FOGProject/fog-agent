@@ -15,6 +15,7 @@ import (
 	"github.com/FOGProject/fog-agent/internal/enroll"
 	"github.com/FOGProject/fog-agent/internal/provider/snapin"
 	"github.com/FOGProject/fog-agent/internal/provider/software"
+	"github.com/FOGProject/fog-agent/internal/reboot"
 )
 
 // splitBeforeSoftware keeps the server's order inside each part and never
@@ -114,6 +115,10 @@ func TestReconcileRunsSnapinsAroundSoftware(t *testing.T) {
 			[]snapin.Task{post, pre}, enroll.OutcomeRetry,
 			[]string{"payload 7", "result snapin 7"},
 			false, true},
+		{"pre reboot_rerun holds software and post", []string{"software", "snapin"}, sw,
+			[]snapin.Task{post, pre}, enroll.OutcomeRebootRerun,
+			[]string{"payload 7", "result snapin 7"},
+			false, true},
 		{"pre failed in an aborting job: software runs, post does not", []string{"software", "snapin"}, sw,
 			[]snapin.Task{post, func() snapin.Task { p := pre; p.AbortOnFail = true; return p }()}, enroll.OutcomeFailed,
 			[]string{"payload 7", "result snapin 7", "result software 3"},
@@ -199,6 +204,15 @@ func TestReconcileRunsSnapinsAroundSoftware(t *testing.T) {
 			waiting := strings.Contains(log.String(), "software: waiting; a snapin marked to run before software has not finished")
 			if waiting != tc.wantSoftwareWaitingLog {
 				t.Errorf("log has the software-waiting line = %t, want %t\n%s", waiting, tc.wantSoftwareWaitingLog, log.String())
+			}
+			// A reboot_rerun answer leaves a forced snapin reboot reason.
+			if tc.preOutcome == enroll.OutcomeRebootRerun {
+				if len(st.Config.PendingReboot) != 1 {
+					t.Fatalf("PendingReboot = %+v, want one reason", st.Config.PendingReboot)
+				}
+				if got := st.Config.PendingReboot[0]; got.Source != "snapin" || !got.Force || got.Mode != reboot.ModeReboot {
+					t.Errorf("reason = %+v, want a forced snapin reboot", got)
+				}
 			}
 		})
 	}

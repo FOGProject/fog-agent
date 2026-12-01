@@ -60,6 +60,13 @@ type Config struct {
 	// recorded by providers and the task poll that policy has not yet
 	// let it act on. Persisted so a restart does not forget them.
 	PendingReboot []reboot.Reason `json:"pending_reboot,omitempty"`
+	// RerunBoot is the boot id (package boot) when a snapin answered
+	// reboot_rerun; empty when none is waiting. The snapin queue does not
+	// run again until the machine has booted after it.
+	RerunBoot string `json:"rerun_boot,omitempty"`
+	// RerunTask is the snapin task that answered reboot_rerun. The wait
+	// ends if the server no longer queues it.
+	RerunTask int `json:"rerun_task,omitempty"`
 	// RebootGrace is the server's FOG_GRACE_TIMEOUT as of the last
 	// reconcile, kept so a deferred reboot uses it on a later poll.
 	RebootGrace int `json:"reboot_grace,omitempty"`

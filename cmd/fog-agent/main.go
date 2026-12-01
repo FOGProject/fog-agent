@@ -22,6 +22,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/FOGProject/fog-agent/internal/boot"
 	"github.com/FOGProject/fog-agent/internal/directory"
 	"github.com/FOGProject/fog-agent/internal/enroll"
 	"github.com/FOGProject/fog-agent/internal/identity"
@@ -1079,7 +1080,12 @@ func reconcile(ctx context.Context, st *enroll.State, client *enroll.Client, des
 			// capability, or with none marked, there is no first phase.
 			if len(pre) > 0 && slices.Contains(desired.Capabilities, "snapin") {
 				preRan = true
-				preOK, aborted := runSnapins(ctx, st, client, pre, out)
+				// A snapin that asked to reboot and run again waits for the
+				// reboot: the same as an unfinished first phase.
+				preOK, aborted := false, false
+				if !awaitingRerunReboot(st, desired.Snapins, out) {
+					preOK, aborted = runSnapins(ctx, st, client, pre, out)
+				}
 				if !preOK {
 					// The snapin must run before the package, so the
 					// software must not run past it. The revision stays
@@ -1165,6 +1171,10 @@ func reconcile(ctx context.Context, st *enroll.State, client *enroll.Client, des
 			}
 			if len(snapinHolders) > 0 && len(queue) > 0 {
 				out.say(fmt.Sprintf("snapin: waiting; %s did not install and is marked to stop snapins", strings.Join(snapinHolders, ", ")))
+				allOK = false
+				continue
+			}
+			if len(queue) > 0 && awaitingRerunReboot(st, desired.Snapins, out) {
 				allOK = false
 				continue
 			}
@@ -1255,11 +1265,41 @@ func needsReconcile(cfg enroll.Config, revision string) bool {
 	return revision != cfg.AppliedRevision || cfg.AppliedWith != supportedCapabilities
 }
 
+// bootID names the current OS boot. A variable so a test can reboot.
+var bootID = boot.ID
+
+// awaitingRerunReboot says whether a snapin asked to reboot and run again
+// and the machine has not rebooted yet. The wait ends when the boot id
+// changes, when it cannot be read, or when the task that asked is no
+// longer in queue (an admin canceled it), so a machine never waits for
+// a reboot nobody needs. It does not ask for the reboot again: asking
+// during a countdown the OS already accepted would restart the countdown.
+// If someone aborts the reboot, the snapins wait for the next one or for
+// the task to be canceled.
+func awaitingRerunReboot(st *enroll.State, queue []snapin.Task, out *sayer) bool {
+	if st.Config.RerunBoot == "" {
+		return false
+	}
+	queued := slices.ContainsFunc(queue, func(t snapin.Task) bool { return t.ID == st.Config.RerunTask })
+	now, err := bootID()
+	if err != nil || now != st.Config.RerunBoot || !queued {
+		st.Config.RerunBoot, st.Config.RerunTask = "", 0
+		return false
+	}
+	out.say(fmt.Sprintf("snapin: waiting for the reboot snapin task %d asked for before running it again", st.Config.RerunTask))
+	return true
+}
+
+// rerunReason is the forced reboot a reboot_rerun answer needs.
+func rerunReason(detail string) reboot.Reason {
+	return reboot.Reason{Source: "snapin", Detail: detail, Force: true, Mode: reboot.ModeReboot}
+}
+
 // runSnapins runs the queue in order and reports each task. Two results:
 //
 //   - ok is false when a task is left open (a fetch failed), a report did
-//     not land, or the server's outcome was retry. The revision stays
-//     unapplied and the next poll comes back.
+//     not land, or the server's outcome was retry or reboot_rerun. The
+//     revision stays unapplied and the next poll comes back.
 //   - aborted is true when a task failed in a job that aborts on failure
 //     (ok is true then: the rest is the server's to cancel). The caller
 //     runs no further snapin phase this poll.
@@ -1290,6 +1330,24 @@ func runSnapins(ctx context.Context, st *enroll.State, client *enroll.Client, qu
 			// Stop here so the revision stays unapplied and the next poll
 			// starts the queue again from this task.
 			out.say("snapin: retry later; stopping the queue for this poll")
+			return false, false
+		case enroll.OutcomeRebootRerun:
+			// The installer is not finished and needs a reboot. The server
+			// queued the task again, so record a forced reboot and stop the
+			// queue: later snapins must not run before the reboot, and the
+			// revision stays unapplied. The snapin's own action is not
+			// applied; the reboot replaces it, and the task runs again after.
+			st.Config.PendingReboot = reboot.Merge(st.Config.PendingReboot,
+				rerunReason(fmt.Sprintf("snapin %q asked to reboot and run again (exit %d)", t.Name, r.ExitCode)))
+			// The coordinator clears the reason before the reboot happens
+			// (and a refused or aborted reboot leaves the machine up), so
+			// remember this boot. The queue waits until the boot id changes.
+			if id, err := bootID(); err != nil {
+				out.say("snapin: cannot read the boot id, so the rerun is not held for the reboot: " + err.Error())
+			} else {
+				st.Config.RerunBoot, st.Config.RerunTask = id, t.ID
+			}
+			out.say("snapin: reboot and run again; stopping the queue for this poll")
 			return false, false
 		case enroll.OutcomeReboot:
 			st.Config.PendingReboot = reboot.Merge(st.Config.PendingReboot, reboot.Reason{

@@ -766,6 +766,9 @@ const (
 	OutcomeReboot  = "reboot"
 	OutcomeRetry   = "retry"
 	OutcomeFailed  = "failed"
+	// OutcomeRebootRerun means "reboot, then run this same task again". The
+	// server has already queued the task again and counted the run.
+	OutcomeRebootRerun = "reboot_rerun"
 )
 
 // Enroll sends one request and decodes the reply. Non-JSON or unexpected
