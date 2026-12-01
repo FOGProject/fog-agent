@@ -47,7 +47,13 @@ func TestPayloadOutlastsTheClientTimeout(t *testing.T) {
 	}
 }
 
-// slowWriter takes delay over each write, as a disk or antivirus can. The
+// stallMessage is the message Payload gives when srv stalls for 100ms.
+func stallMessage(capability string, srv *httptest.Server) string {
+	return capability + " payload: the FOG server at " + strings.TrimPrefix(srv.URL, "https://") +
+		" sent no data for 100ms. Check the network between this machine and the server, and the server's load."
+}
+
+// slowWriter sleeps for delay on every write, as a disk or antivirus can. The
 // buffer is a named field, not embedded: an embedded bytes.Buffer brings
 // ReadFrom, and io.Copy would then skip Write and the delay.
 type slowWriter struct {
@@ -61,9 +67,10 @@ func (s *slowWriter) Write(p []byte) (int, error) {
 }
 
 // TestPayloadDoesNotBlameTheServerForASlowWriter: time the writer takes
-// is not a server stall. Each write here takes longer than the limit.
+// is not a server stall. Each write here takes longer than the limit. The
+// limit is 10 times the gap between chunks, so a busy CI runner has room.
 func TestPayloadDoesNotBlameTheServerForASlowWriter(t *testing.T) {
-	shortStall(t, 100*time.Millisecond)
+	shortStall(t, 200*time.Millisecond)
 	srv := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		// The gap makes each chunk its own read, so a write sits between
 		// two reads.
@@ -76,7 +83,7 @@ func TestPayloadDoesNotBlameTheServerForASlowWriter(t *testing.T) {
 	defer srv.Close()
 
 	c := newClient(srv.URL, &tls.Config{InsecureSkipVerify: true}) //nolint:gosec // test server
-	w := &slowWriter{delay: 250 * time.Millisecond}
+	w := &slowWriter{delay: 400 * time.Millisecond}
 	if err := c.Payload(context.Background(), "snapin", 1, w); err != nil {
 		t.Fatalf("Payload: %v", err)
 	}
@@ -101,8 +108,7 @@ func TestPayloadGivesUpOnAStalledServer(t *testing.T) {
 	c := newClient(srv.URL, &tls.Config{InsecureSkipVerify: true}) //nolint:gosec // test server
 	start := time.Now()
 	err := c.Payload(context.Background(), "snapin", 1, &bytes.Buffer{})
-	host := strings.TrimPrefix(srv.URL, "https://")
-	want := "snapin payload: the FOG server at " + host + " sent no data for 100ms. Check the network between this machine and the server, and the server's load."
+	want := stallMessage("snapin", srv)
 	if err == nil || err.Error() != want {
 		t.Fatalf("got  %v\nwant %s", err, want)
 	}
@@ -124,8 +130,7 @@ func TestPayloadGivesUpWhenNoHeadersArrive(t *testing.T) {
 
 	c := newClient(srv.URL, &tls.Config{InsecureSkipVerify: true}) //nolint:gosec // test server
 	err := c.Payload(context.Background(), "update", 1, &bytes.Buffer{})
-	host := strings.TrimPrefix(srv.URL, "https://")
-	want := "update payload: the FOG server at " + host + " sent no data for 100ms. Check the network between this machine and the server, and the server's load."
+	want := stallMessage("update", srv)
 	if err == nil || err.Error() != want {
 		t.Fatalf("got  %v\nwant %s", err, want)
 	}

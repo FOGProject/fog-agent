@@ -691,8 +691,10 @@ var errPayloadStalled = errors.New("payload stalled")
 // for "snapin", the file of one task, and fetching it is what marks the
 // task in progress on the server. One route for every kind of payload.
 func (c *Client) Payload(ctx context.Context, capability string, id int, w io.Writer) error {
-	// The stall timer covers the wait for the headers and every gap in
-	// the body. Each read that returns data restarts it.
+	// The stall timer runs from the start of the request until the first
+	// body read, so it covers the connect and the wait for the headers.
+	// After that it runs only while a read waits on the server (see
+	// stallReader).
 	ctx, cancel := context.WithCancelCause(ctx)
 	defer cancel(nil)
 	timer := time.AfterFunc(payloadStall, func() { cancel(errPayloadStalled) })
@@ -741,7 +743,8 @@ func (c *Client) Payload(ctx context.Context, capability string, id int, w io.Wr
 	return err
 }
 
-// stallReader runs the stall timer only while a read waits on the server.
+// stallReader runs the stall timer, once the body starts, only while a
+// read waits on the server.
 // The time the writer takes (a disk, antivirus, the update pipe) is not the
 // server's stall, so the timer stops while the bytes are handed on.
 type stallReader struct {
