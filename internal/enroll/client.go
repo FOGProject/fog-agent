@@ -276,6 +276,10 @@ type DesiredState struct {
 	Revision     string            `json:"revision"`
 	Capabilities []string          `json:"capabilities"`
 	Hostname     *hostname.Desired `json:"hostname,omitempty"`
+	// RenameHeld is set by the agent, never by the server: the server holds
+	// the rename and join (a directory rejoin) and the machine's name is not
+	// yet the host's name. Software waits while it is set (forum 18340).
+	RenameHeld bool `json:"-"`
 	// Task is the FOG task waiting to boot this machine into imaging,
 	// present only while one is queued (capability taskreboot).
 	Task *reboot.Task `json:"task,omitempty"`
