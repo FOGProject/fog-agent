@@ -192,6 +192,10 @@ func TestReconcileDefersSoftwareForAnIdentityRestart(t *testing.T) {
 				}
 				if err == nil {
 					t.Error("reconcile returned nil; the revision must stay unapplied")
+				} else if strings.Contains(err.Error(), "provider failed") {
+					// The log line a user reads must not report a failure
+					// for a planned wait (forum 18340).
+					t.Errorf("reconcile error = %q; a deferral must not say a provider failed", err)
 				}
 				if st.Config.AppliedRevision != "old" {
 					t.Errorf("AppliedRevision = %q, want it unchanged", st.Config.AppliedRevision)

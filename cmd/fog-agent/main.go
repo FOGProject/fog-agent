@@ -982,6 +982,9 @@ func reconcile(ctx context.Context, st *enroll.State, client *enroll.Client, des
 		st.Config.RebootGrace = desired.Reboot.Grace
 	}
 	allOK := true
+	// deferred says software waited on purpose this pass. Like a failure it
+	// leaves the revision unapplied; unlike one it is reported as a wait.
+	deferred := false
 	// snapinHolders names the software entries that hold the snapin queue
 	// this pass. Not reconcileHeld's `held`, which is about directory/hostname.
 	var snapinHolders []string
@@ -1101,7 +1104,9 @@ func reconcile(ctx context.Context, st *enroll.State, client *enroll.Client, des
 					reason = "the server has not renamed this machine yet"
 				}
 				out.say("software: deferred; " + reason)
-				allOK = false
+				// A wait, not a failure: the revision stays unapplied, but
+				// the log must not say a provider failed (forum 18340).
+				deferred = true
 				preRan, skipPost = true, true
 				continue
 			}
@@ -1273,6 +1278,12 @@ func reconcile(ctx context.Context, st *enroll.State, client *enroll.Client, des
 		// Keep whatever reasons were recorded; only the revision waits.
 		_ = st.SaveConfig()
 		return errors.New("a provider failed; will retry next poll")
+	}
+	if deferred {
+		// Same as above, but the log says why: software waits for a
+		// rename or join, and nothing failed.
+		_ = st.SaveConfig()
+		return errors.New("software deferred; will run on a later poll")
 	}
 	st.Config.AppliedRevision = desired.Revision
 	st.Config.AppliedWith = supportedCapabilities
