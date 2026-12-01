@@ -604,6 +604,8 @@ func runAgent(ctx context.Context, args []string) error {
 		if err == nil && skipDirectory && resp.State != nil {
 			// The identity is unverified, so no directory or hostname
 			// change may apply and the revision must come back next poll.
+			// This does not set RenameHeld on purpose: with the identity
+			// unverified, nothing about the machine's name is trusted here.
 			resp.State.Directory = nil
 			resp.State.Hostname = nil
 			directoryHeld = true
@@ -620,8 +622,7 @@ func runAgent(ctx context.Context, args []string) error {
 				operationBlocked = true
 			}
 			if (resp.DirectoryHold || operationBlocked || resp.DirectoryRejoin != nil) && resp.State != nil {
-				resp.State.Directory = nil
-				resp.State.Hostname = nil
+				holdDirectoryState(resp.State, hostname.Current)
 				directoryHeld = true
 			}
 		}
@@ -893,6 +894,28 @@ func identityRestartPending(reasons []reboot.Reason) bool {
 	return false
 }
 
+// renameOutstanding says whether the machine still has to take the host's
+// name: want is set and differs from current. Names compare without case.
+func renameOutstanding(current, want string) bool {
+	want = strings.TrimSpace(want)
+	return want != "" && !strings.EqualFold(current, want)
+}
+
+// holdDirectoryState drops the directory and hostname blocks while the server
+// holds a rejoin. The held rename leaves no restart reason, so it first sets
+// RenameHeld when the machine's name differs from the host's: software must not
+// run under a name the server is about to replace (forum 18340). A name that
+// cannot be read does not hold.
+func holdDirectoryState(state *enroll.DesiredState, current func() (string, error)) {
+	if state.Hostname != nil {
+		if cur, err := current(); err == nil && renameOutstanding(cur, state.Hostname.Name) {
+			state.RenameHeld = true
+		}
+	}
+	state.Directory = nil
+	state.Hostname = nil
+}
+
 // softwareBeforeSnapin moves `software` to just before `snapin` when the list
 // names it after snapin. Any other list comes back as it is. It never modifies
 // the slice it is given: that slice is the server's own list.
@@ -1062,15 +1085,21 @@ func reconcile(ctx context.Context, st *enroll.State, client *enroll.Client, des
 				continue
 			}
 			st.Config.SoftwareDrift = desired.Software.DriftInterval
-			if identityRestartPending(st.Config.PendingReboot) {
+			if identityRestartPending(st.Config.PendingReboot) || desired.RenameHeld {
 				// A rename or join is waiting for its restart (forum 18340).
 				// An installer that keeps working after it exits would be cut
 				// off by that restart, and one that registers the machine
 				// name would register the old one. Wait: the revision stays
 				// unapplied, so the first poll after the restart runs software
 				// (not the drift check). Snapins wait too; they run around
-				// software on purpose.
-				out.say("software: deferred; a rename or domain join is waiting for its restart")
+				// software on purpose. RenameHeld is the same wait before
+				// any restart exists: the server holds the rejoin and the
+				// machine's name is not yet the host's name.
+				reason := "a rename or domain join is waiting for its restart"
+				if desired.RenameHeld {
+					reason = "the server has not renamed this machine yet"
+				}
+				out.say("software: deferred; " + reason)
 				allOK = false
 				preRan, skipPost = true, true
 				continue

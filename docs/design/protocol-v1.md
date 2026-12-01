@@ -497,7 +497,11 @@ installer that keeps working after it exits is cut off by the restart that
 finishes a rename or a join). The agent leaves the revision unapplied, so the
 first poll after the restart runs them. A `directory` capability listed after
 `software` runs before it, so its restart reason is known first. A failed join
-adds no restart reason, so `software` runs.
+adds no restart reason, so `software` runs. `software` also waits while the
+server holds a directory rejoin (the poll answers a blocked rejoin or a
+directory hold) and the machine's name differs from the host's name in the
+`hostname` block: the rename is still to come, though no restart reason
+exists yet. A host whose name already matches is never held this way.
 
 `version` is `""` (any), `latest` (upgrade at every check) or an exact
 version (pinned; installed with `--force` when the host has another).

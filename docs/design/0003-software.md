@@ -160,6 +160,10 @@ when a status row is written, so a reporting host does not wake itself.
   unapplied, so the first poll after the restart runs them. A join listed
   after software runs before it, so its restart is known first. A failed
   join adds no restart reason, so software runs (forum 18340).
+  They also wait while the server holds a directory rejoin and the machine's
+  name differs from the host's name: no restart reason exists yet, but the
+  rename is still to come. A host whose name already matches is never held
+  this way.
 - Reports only on change: a host that is converged and stays converged
   posts once per drift check with `status=converged`, which is also the
   "checked" heartbeat the UI shows.
