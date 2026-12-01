@@ -1269,7 +1269,8 @@ func needsReconcile(cfg enroll.Config, revision string) bool {
 var bootID = boot.ID
 
 // awaitingRerunReboot says whether a snapin asked to reboot and run again
-// and the machine has not rebooted yet. The wait ends when the boot id
+// and the machine has not rebooted yet; when the wait is over it clears
+// RerunBoot and RerunTask, so the caller saves that. The wait ends when the boot id
 // changes, when it cannot be read, or when the task that asked is no
 // longer in queue (an admin canceled it), so a machine never waits for
 // a reboot nobody needs. It does not ask for the reboot again: asking
@@ -1290,8 +1291,9 @@ func awaitingRerunReboot(st *enroll.State, queue []snapin.Task, out *sayer) bool
 	return true
 }
 
-// rerunReason is the forced reboot a reboot_rerun answer needs.
-func rerunReason(detail string) reboot.Reason {
+// snapinReboot is the forced reboot a snapin's reboot or reboot_rerun
+// answer asks for.
+func snapinReboot(detail string) reboot.Reason {
 	return reboot.Reason{Source: "snapin", Detail: detail, Force: true, Mode: reboot.ModeReboot}
 }
 
@@ -1338,7 +1340,7 @@ func runSnapins(ctx context.Context, st *enroll.State, client *enroll.Client, qu
 			// revision stays unapplied. The snapin's own action is not
 			// applied; the reboot replaces it, and the task runs again after.
 			st.Config.PendingReboot = reboot.Merge(st.Config.PendingReboot,
-				rerunReason(fmt.Sprintf("snapin %q asked to reboot and run again (exit %d)", t.Name, r.ExitCode)))
+				snapinReboot(fmt.Sprintf("snapin %q asked to reboot and run again (exit %d)", t.Name, r.ExitCode)))
 			// The coordinator clears the reason before the reboot happens
 			// (and a refused or aborted reboot leaves the machine up), so
 			// remember this boot. The queue waits until the boot id changes.
@@ -1350,9 +1352,8 @@ func runSnapins(ctx context.Context, st *enroll.State, client *enroll.Client, qu
 			out.say("snapin: reboot and run again; stopping the queue for this poll")
 			return false, false
 		case enroll.OutcomeReboot:
-			st.Config.PendingReboot = reboot.Merge(st.Config.PendingReboot, reboot.Reason{
-				Source: "snapin", Detail: fmt.Sprintf("snapin %q asked for a reboot (exit %d)", t.Name, r.ExitCode), Force: true, Mode: reboot.ModeReboot,
-			})
+			st.Config.PendingReboot = reboot.Merge(st.Config.PendingReboot,
+				snapinReboot(fmt.Sprintf("snapin %q asked for a reboot (exit %d)", t.Name, r.ExitCode)))
 		case enroll.OutcomeFailed:
 			if t.AbortOnFail {
 				out.say("snapin: job aborts on failure; leaving the rest to the server")
