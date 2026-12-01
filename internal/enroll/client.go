@@ -684,8 +684,8 @@ func (c *Client) Result(ctx context.Context, r ResultRequest) (string, error) {
 // variable only so a test can shorten it.
 var payloadStall = 2 * time.Minute
 
-// errpayloadStalled is the cancel cause when payloadStall expires.
-var errpayloadStalled = errors.New("payload stalled")
+// errPayloadStalled is the cancel cause when payloadStall expires.
+var errPayloadStalled = errors.New("payload stalled")
 
 // Payload streams the bytes behind one thing under a capability into w:
 // for "snapin", the file of one task, and fetching it is what marks the
@@ -695,12 +695,12 @@ func (c *Client) Payload(ctx context.Context, capability string, id int, w io.Wr
 	// the body. Each read that returns data restarts it.
 	ctx, cancel := context.WithCancelCause(ctx)
 	defer cancel(nil)
-	timer := time.AfterFunc(payloadStall, func() { cancel(errpayloadStalled) })
+	timer := time.AfterFunc(payloadStall, func() { cancel(errPayloadStalled) })
 	defer timer.Stop()
 	// stallError is the admin's message when the stall timer caused err,
 	// and nil when something else did.
 	stallError := func(err error) error {
-		if errors.Is(context.Cause(ctx), errpayloadStalled) {
+		if errors.Is(context.Cause(ctx), errPayloadStalled) {
 			return &unreachableError{
 				msg: fmt.Sprintf("%s payload: the FOG server at %s sent no data for %s. Check the network between this machine and the server, and the server's load.", capability, serverHost(c.ServerURL), payloadStall),
 				err: err,
