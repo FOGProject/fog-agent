@@ -109,6 +109,47 @@ func TestReconcileRebootRerunInPostPhase(t *testing.T) {
 	}
 }
 
+// A snapin-only host (no software) waiting for the reboot its snapin asked
+// for: the revision stays unapplied, but the wait is not a failure
+// (forum 18340). This is the post-phase site with nothing else failing.
+func TestRebootRerunWaitIsNotAFailure(t *testing.T) {
+	const boot = "616"
+	post := snapin.Task{ID: 8, SnapinID: 2, Name: "post", File: "post.ps1", SHA512: "00"}
+	client, events := rerunServer(t, func(int) string { return enroll.OutcomeSuccess })
+	st, err := enroll.Load(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	st.Config.AppliedRevision = "old"
+	st.Config.RerunBoot, st.Config.RerunTask = boot, 8
+	oldBoot := bootID
+	bootID = func() (string, error) { return boot, nil }
+	t.Cleanup(func() { bootID = oldBoot })
+	log := captureLog(t)
+
+	err = reconcile(t.Context(), st, client, &enroll.DesiredState{
+		Revision:     "new",
+		Capabilities: []string{"snapin"},
+		Snapins:      []snapin.Task{post},
+	}, &sayer{})
+
+	if got := events(); len(got) != 0 {
+		t.Errorf("server saw %v, want nothing\n%s", got, log.String())
+	}
+	if !strings.Contains(log.String(), "snapin: waiting for the reboot snapin task") {
+		t.Errorf("no waiting line\n%s", log.String())
+	}
+	if err == nil {
+		t.Fatal("reconcile returned nil; the revision must stay unapplied")
+	}
+	if strings.Contains(err.Error(), "provider failed") {
+		t.Errorf("reconcile error = %q; a reboot wait must not say a provider failed", err)
+	}
+	if st.Config.AppliedRevision != "old" {
+		t.Errorf("AppliedRevision = %q, want it unchanged", st.Config.AppliedRevision)
+	}
+}
+
 // After a reboot_rerun answer the queue waits for a reboot: the same boot id
 // holds it, without asking for the reboot again; a new boot id, one that
 // cannot be read, or the asking task gone from the queue (canceled) lets it
@@ -181,6 +222,12 @@ func TestReconcileWaitsForTheRebootAfterRebootRerun(t *testing.T) {
 			}
 			if applied := err == nil; applied != tc.wantApplied {
 				t.Errorf("revision applied = %t (err %v), want %t", applied, err, tc.wantApplied)
+			}
+			// When only the wait happened, the log must not report a
+			// failure (forum 18340). The post-phase case also runs a
+			// software entry that cannot run, which is a real failure.
+			if tc.wantWait && len(tc.wantEvents) == 0 && err != nil && strings.Contains(err.Error(), "provider failed") {
+				t.Errorf("reconcile error = %q; a reboot wait must not say a provider failed", err)
 			}
 			if cleared := st.Config.RerunBoot == ""; cleared != tc.wantCleared {
 				t.Errorf("RerunBoot cleared = %t, want %t", cleared, tc.wantCleared)

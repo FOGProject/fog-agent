@@ -982,7 +982,8 @@ func reconcile(ctx context.Context, st *enroll.State, client *enroll.Client, des
 		st.Config.RebootGrace = desired.Reboot.Grace
 	}
 	allOK := true
-	// deferred says software waited on purpose this pass. Like a failure it
+	// deferred says work waited on purpose this pass: software for a rename
+	// or join, or a snapin for the reboot it asked for. Like a failure it
 	// leaves the revision unapplied; unlike one it is reported as a wait.
 	deferred := false
 	// snapinHolders names the software entries that hold the snapin queue
@@ -1117,7 +1118,8 @@ func reconcile(ctx context.Context, st *enroll.State, client *enroll.Client, des
 				// A snapin that asked to reboot and run again waits for the
 				// reboot: the same as an unfinished first phase.
 				preOK, aborted := false, false
-				if !awaitingRerunReboot(st, desired.Snapins, out) {
+				rerunWait := awaitingRerunReboot(st, desired.Snapins, out)
+				if !rerunWait {
 					preOK, aborted = runSnapins(ctx, st, client, pre, out)
 				}
 				if !preOK {
@@ -1125,7 +1127,13 @@ func reconcile(ctx context.Context, st *enroll.State, client *enroll.Client, des
 					// software must not run past it. The revision stays
 					// unapplied and the next poll starts here again.
 					out.say("software: waiting; a snapin marked to run before software has not finished")
-					allOK = false
+					// Waiting for a reboot the snapin asked for is not a
+					// failure; a snapin that did not finish is.
+					if rerunWait {
+						deferred = true
+					} else {
+						allOK = false
+					}
 					skipPost = true
 					continue
 				}
@@ -1209,7 +1217,8 @@ func reconcile(ctx context.Context, st *enroll.State, client *enroll.Client, des
 				continue
 			}
 			if len(queue) > 0 && awaitingRerunReboot(st, desired.Snapins, out) {
-				allOK = false
+				// A wait for the reboot the snapin asked for, not a failure.
+				deferred = true
 				continue
 			}
 			if ok, _ := runSnapins(ctx, st, client, queue, out); !ok {
@@ -1280,10 +1289,10 @@ func reconcile(ctx context.Context, st *enroll.State, client *enroll.Client, des
 		return errors.New("a provider failed; will retry next poll")
 	}
 	if deferred {
-		// Same as above, but the log says why: software waits for a
-		// rename or join, and nothing failed.
+		// Same as above, but nothing failed. The lines logged above say
+		// what waits and for what.
 		_ = st.SaveConfig()
-		return errors.New("software deferred; will run on a later poll")
+		return errors.New("waiting; will run on a later poll")
 	}
 	st.Config.AppliedRevision = desired.Revision
 	st.Config.AppliedWith = supportedCapabilities
