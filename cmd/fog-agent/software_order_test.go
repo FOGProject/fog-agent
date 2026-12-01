@@ -77,6 +77,7 @@ func TestHoldsSnapins(t *testing.T) {
 		{"flag on, report error", true, "", boom, true},
 		{"flag on, success", true, enroll.OutcomeSuccess, nil, false},
 		{"flag on, reboot", true, enroll.OutcomeReboot, nil, false},
+		{"flag on, reboot_rerun", true, enroll.OutcomeRebootRerun, nil, false},
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
@@ -142,6 +143,7 @@ func TestReconcileHoldsSnapinsForAFailedStopSnapinsEntry(t *testing.T) {
 	}{
 		{"failed holds", enroll.OutcomeFailed, true, 0},
 		{"retry holds", enroll.OutcomeRetry, true, 0},
+		{"reboot_rerun is ignored for a software entry", enroll.OutcomeRebootRerun, false, 1},
 		{"success runs the snapin", enroll.OutcomeSuccess, false, 1},
 	} {
 		t.Run(tc.name, func(t *testing.T) {

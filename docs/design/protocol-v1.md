@@ -364,10 +364,15 @@ block (see below).
     {"task": 41, "snapin": 7, "name": "Install 7-Zip", "file": "7z.msi",
      "size": 1834496, "sha512": "…", "args": "/qn", "run_with": "msiexec.exe",
      "run_with_args": "/i", "timeout": 600, "action": "", "abort_on_fail": false,
-     "before_software": false, "pack": false}
+     "before_software": false, "pack": false, "reruns": 0}
   ]
 }
 ```
+
+`reruns` is how many times the server requeued this task on a
+`reboot_rerun` answer; the agent does not act on it. A server that omits it
+means 0. The count is part of the snapins block, so the revision moves when
+the server requeues a task.
 
 `before_software` is per task and defaults to false; a server that omits it
 means false. A task with it set to true runs before the `software` block, not
@@ -388,9 +393,9 @@ itself: an MSI answers 3010 for "installed, reboot to finish" and 1618
 for "another installer is running, try later", and treating either as a
 failure aborts jobs that did not fail. Each snapin carries a return-code
 table (lines of `code=class`, the Intune defaults when empty: 0 and 1707
-success, 3010 and 1641 reboot, 1618 retry, anything else failed) and the
-server reads the code against it, for this agent and for the legacy
-client alike:
+success, 3010 and 1641 reboot, 1618 retry, anything else failed; a fifth
+class, `reboot_rerun`, is never a default) and the server reads the code
+against it, for this agent and for the legacy client alike:
 
 | Outcome | Server | Agent |
 |---|---|---|
@@ -398,6 +403,31 @@ client alike:
 | `reboot` | task complete | forced reason for the reboot coordinator, then next task |
 | `retry` | task back to queued, details kept | stops the queue for this poll; the next poll starts again here |
 | `failed` | task complete; cancels the rest of the job when it aborts on failure | stops when the job aborts on failure, else next task |
+| `reboot_rerun` | task back to queued, counted; the sixth such answer for one task is `failed` instead | forced reboot reason, stops the queue for this poll; after the reboot the next poll runs the task again |
+
+The `reboot_rerun` class is for snapins only; a software entry's table
+ignores it. It is for installers with their own "not finished, reboot
+needed" codes (TIA Portal 11641, NI Package Manager -125071; forum topic
+18343). The server adds a `reruns` count to each task in the snapins block,
+so the revision moves when it requeues a task. An agent older than this
+change does not know the class, so it runs the task again at its next poll
+without the reboot, until the cap fails it.
+
+The agent does not run the task again before the machine has rebooted. The
+reboot coordinator clears its reason before the reboot happens, and a
+refused or aborted reboot leaves the machine up, so the agent records the
+OS boot id when it gets the answer: the `BootId` counter on Windows
+(`HKLM\SYSTEM\CurrentControlSet\Control\Session Manager\Memory Management\PrefetchParameters`),
+`/proc/sys/kernel/random/boot_id` on Linux, `kern.bootsessionuuid` on macOS.
+It is an identity, not a time, so setting the clock cannot fake or hide a
+reboot. While the boot id is unchanged and that task is still in the snapins
+block, the agent skips the snapin queue (and, for a `before_software` task,
+the software and later snapins). It does not ask for the reboot again: a
+second request during a countdown the OS already accepted would restart the
+countdown. Once the boot id changes, the task runs again. The wait also ends
+if the server no longer sends the task (an admin canceled it) or the agent
+cannot read the boot id. So if someone aborts the reboot, the snapins wait
+for the next reboot or for the task to be canceled.
 
 A status other than `ran` is always `failed`. The task row keeps the raw
 code, the status and the output; the outcome is what the UI shows.
