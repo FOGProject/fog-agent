@@ -29,12 +29,21 @@ Request:
   "identity": {
     "system_uuid": "…", "system_serial": "…", "board_serial": "…",
     "chassis_asset": "…", "smbios_version": "3.2",
+    "memory_serials": ["SN-A", "", "SN-C"],
     "macs": ["cc:48:3a:5e:11:aa"]
   },
   "csr_pem": "-----BEGIN CERTIFICATE REQUEST-----…",
   "token": "optional enrollment token"
 }
 ```
+
+`memory_serials` is optional. It is an array of strings: the raw serial of
+each SMBIOS type 17 (memory device) structure, in table order. A slot with no
+serial is `""`; the agent does not drop or reorder slots. The agent sends at
+most the first 8 structures, the number the server fingerprints
+(`SmbiosIdentity::MEMORY_INSTANCES`), so a changed module set
+does not look like a different machine and the agent's clone check
+(`sameMachine`) does not compare it.
 
 The CSR's subject is ignored; the server sets the issued subject
 (`CN=fog-agent host <id>`) so an agent cannot choose its own identity. Only

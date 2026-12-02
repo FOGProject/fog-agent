@@ -19,6 +19,12 @@ type Identity struct {
 	SystemSerial string `json:"system_serial"`
 	BoardSerial  string `json:"board_serial"`
 	ChassisAsset string `json:"chassis_asset"`
+	// MemorySerials is the type 17 (memory device) serial of every
+	// structure, in table order. A slot with no serial, an index of 0, an
+	// index past the string set, or a structure too short to carry the
+	// index byte is "". Empty slots are kept so the position of a module
+	// is stable. Only the first maxMemorySerials are kept.
+	MemorySerials []string `json:"memory_serials,omitempty"`
 }
 
 // Structure type codes from the SMBIOS spec.
@@ -28,6 +34,17 @@ const (
 	typeChassis   = 3
 	typeEnd       = 127
 )
+
+// memorySerialAt is the offset of the type 17 serial string index. str()
+// returns "" when the structure is shorter, which is the iPXE rule
+// (smbios_fetch reads the index only when offset < structure length).
+const memorySerialAt = 0x18
+
+// maxMemorySerials is how many type 17 structures the agent reports, in
+// table order and counted before any filtering. The server fingerprints only
+// the first 8 (fogproject SmbiosIdentity::MEMORY_INSTANCES), so more would
+// only grow the request.
+const maxMemorySerials = 8
 
 // Parse walks a raw SMBIOS structure table. major/minor is the SMBIOS
 // version from the entry point (or Windows' RSMB header); it decides the
@@ -60,6 +77,10 @@ func Parse(table []byte, major, minor int) (Identity, error) {
 			id.BoardSerial = str(strs, formatted, 0x07)
 		case typeChassis:
 			id.ChassisAsset = str(strs, formatted, 0x08)
+		case typeMemory:
+			if len(id.MemorySerials) < maxMemorySerials {
+				id.MemorySerials = append(id.MemorySerials, str(strs, formatted, memorySerialAt))
+			}
 		case typeEnd:
 			return id, nil
 		}
