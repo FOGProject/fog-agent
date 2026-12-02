@@ -80,6 +80,23 @@ const (
 	msgIdentityConflict    = "directory rejoin: this machine's MAC addresses or SMBIOS identity match more than one FOG host; the agent asks again later. Check which hosts list this machine's MACs (an image can carry a virtual adapter's MAC)"
 )
 
+// blockedReasonHints says what to check for each blocked reason the server
+// sends. A reason not listed here prints as the raw reason alone.
+var blockedReasonHints = map[string]string{
+	"directory_membership_unknown":     "the server has no workgroup report for this PC; the next facts collection sends it",
+	"directory_role_unsupported":       "this PC is not a workstation or member server",
+	"directory_dc_unreachable":         "this PC cannot reach the domain controller on TCP 445; check DNS and the firewall",
+	"directory_domain_mismatch":        "this PC is joined to a different domain than the host's AD Domain setting; check the AD Domain field in FOG or the domain in the image",
+	"directory_secure_channel_unknown": "Test-ComputerSecureChannel gave no answer; a domain-joined image whose computer account does not exist causes this; check the image is not domain-joined, or create the account",
+	"directory_observation_unknown":    "the server could not trust this PC's directory observation; update the FOG server for the exact cause",
+}
+
+// blockedReasonHint returns what to check for a blocked reason, or "" when
+// the reason has no hint.
+func blockedReasonHint(reason string) string {
+	return blockedReasonHints[reason]
+}
+
 // identityUnconfirmed picks the line for a failed identity check: a
 // conflict needs the operator to fix a host record, not the network.
 func identityUnconfirmed(err error) string {
@@ -218,7 +235,11 @@ func processRejoin(ctx context.Context, st *enroll.State, c *enroll.Client, p *d
 		return nil
 	}
 	if p.Phase == "blocked" {
-		out.say("directory rejoin: blocked (" + p.Reason + ")")
+		line := "directory rejoin: blocked (" + p.Reason + ")"
+		if h := blockedReasonHint(p.Reason); h != "" {
+			line += ": " + h
+		}
+		out.say(line)
 		return nil
 	}
 	// Validate also rejects any plan version other than 2.
@@ -326,7 +347,7 @@ func processRejoin(ctx context.Context, st *enroll.State, c *enroll.Client, p *d
 		a.NativeStatus = &code
 		if code != 0 {
 			a.Phase = "failed"
-			out.say(fmt.Sprintf("directory rejoin: failed (native 0x%08x)", code))
+			out.say(fmt.Sprintf("directory rejoin: failed: %s (native 0x%08x)", directoryjoin.NativeError(code), code))
 			if err = directoryjoin.SaveAttempt(st.Dir, a); err != nil {
 				return err
 			}

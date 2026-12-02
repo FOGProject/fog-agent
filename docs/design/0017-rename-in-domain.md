@@ -176,7 +176,7 @@ change the object's name. *My judgment, not tested:* the usual "join
 computers to this OU" delegation covers the first three only through its
 broad property writes, and estates that delegated narrowly will see
 `ERROR_ACCESS_DENIED`. The agent reports that error by name, the same way
-`joinError` names the join failures.
+`NativeError` names the join failures.
 
 The lab cannot answer this yet. Its join account holds write to all
 properties on the OU (`seed_fogad_lab_objects.sh:78-94`), so a rename there

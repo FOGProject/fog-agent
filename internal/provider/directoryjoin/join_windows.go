@@ -131,7 +131,7 @@ func joinWindowsLocked(ctx context.Context, p Policy) Result {
 		return uint32(r)
 	})
 	if status != 0 {
-		return Result{Status: StatusFailed, Error: joinError(status), NativeStatus: status}
+		return Result{Status: StatusFailed, Error: NativeError(status), NativeStatus: status}
 	}
 	// Windows always needs one: the machine is not actually operating as a
 	// domain member until it restarts.
@@ -203,42 +203,7 @@ func renameError(status uint32) string {
 	case 5:
 		return "access denied; the AD account may not rename computer objects in this OU (ERROR_ACCESS_DENIED)"
 	}
-	return joinError(status)
-}
-
-// joinError turns a NET_API_STATUS into something an admin can act on.
-//
-// The named ones are the failures worth expecting, and they are named
-// because the generic text does not distinguish them: syscall.Errno renders
-// 1355 as "The specified domain either does not exist or could not be
-// contacted", which is right, but renders the NERR_* range (2100-2999) as an
-// unknown error, and NERR_SetupAlreadyJoined is the single most likely thing
-// to come back here.
-func joinError(status uint32) string {
-	switch status {
-	case 2691:
-		return "already joined to a domain (NERR_SetupAlreadyJoined)"
-	case 2692:
-		return "not joined to a domain (NERR_SetupNotJoined)"
-	case 2695:
-		return "the computer name is not valid for this domain (NERR_InvalidWorkgroupName)"
-	case 1326:
-		return "the join credential was rejected (ERROR_LOGON_FAILURE)"
-	case 1355:
-		return "the domain does not exist or could not be contacted (ERROR_NO_SUCH_DOMAIN)"
-	case 8557:
-		return "the OU does not exist or the account may not create objects in it (ERROR_DS_NO_SUCH_OBJECT)"
-	case 5:
-		return "access denied; the join account lacks rights on the target OU (ERROR_ACCESS_DENIED)"
-	case nerrUserExists:
-		return "the computer object already exists and could not be reused (NERR_UserExists)"
-	case 2732:
-		// KB5020276: reuse is allowed only to the object's creator, a
-		// domain admin, or an account the GPO "Domain controller: Allow
-		// computer account re-use during domain join" lists.
-		return "the computer object exists and domain policy blocks this account from reusing it (NERR_AccountReuseBlockedByPolicy)"
-	}
-	return syscall.Errno(status).Error()
+	return NativeError(status)
 }
 
 // JoinForPlan preserves the established Workgroup Join flags/reuse policy.
