@@ -4,6 +4,8 @@ import (
 	"fmt"
 	"os"
 	"strings"
+
+	"github.com/FOGProject/fog-agent/internal/identity/smbios"
 )
 
 // readSMBIOS reads the kernel's decoded DMI fields. product_serial,
@@ -25,7 +27,29 @@ func readSMBIOS() Host {
 	h.BoardSerial = read("board_serial")
 	h.ChassisAsset = read("chassis_asset_tag")
 	h.SMBIOSVersion = entryPointVersion(&h)
+	h.MemorySerials = memorySerials(&h)
 	return h
+}
+
+// memorySerials parses the kernel's raw structure table with the shared
+// parser, so Linux and Windows apply the iPXE type 17 rule from one place.
+// Root only (0400). On a read or parse error it records a warning and keeps
+// whatever serials were parsed before the error.
+func memorySerials(h *Host) []string {
+	b, err := os.ReadFile("/sys/firmware/dmi/tables/DMI")
+	if err != nil {
+		h.Warnings = append(h.Warnings, fmt.Sprintf("DMI: %v", err))
+		return nil
+	}
+	// The version only decides the UUID byte order, which this call
+	// discards, so an unreadable version (already warned) is harmless.
+	var major, minor int
+	fmt.Sscanf(h.SMBIOSVersion, "%d.%d", &major, &minor)
+	id, err := smbios.Parse(b, major, minor)
+	if err != nil {
+		h.Warnings = append(h.Warnings, fmt.Sprintf("DMI: %v", err))
+	}
+	return id.MemorySerials
 }
 
 // entryPointVersion reads the raw anchor the kernel used. "_SM3_" carries
