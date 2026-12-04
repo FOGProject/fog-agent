@@ -72,6 +72,10 @@ For a silent install, give the fingerprint on the command line:
 msiexec /i fog-agent-0.1.18-x64.msi /qn SERVER=https://fog.example.org/fog CAFINGERPRINT=50:02:7A:... /l*v C:\fog-agent-install.log
 ```
 
+Give the bare file name or the full path. A `.\` prefix, which PowerShell
+tab completion adds, makes msiexec exit `1619` and install nothing, with no
+message. See [docs/install-windows.md](docs/install-windows.md).
+
 To read the fingerprint from any machine, run:
 
 ```

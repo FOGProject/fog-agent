@@ -112,6 +112,21 @@ A silent install for a server on FOG's own certificates, with no `CA` and no
 trust, and nobody is there to ask. The reason is in the msiexec log (`/l*v`)
 and in `C:\ProgramData\FOG\fog-agent.log`.
 
+Give msiexec the bare file name or the full path of the MSI. Do not give it
+a `.\` prefix. PowerShell tab completion adds one. With `.\`, msiexec stops
+before it opens the package: it exits `1619`, installs nothing, and with
+`/qn` shows nothing. The log has the line `Note: 1: 1324 2: . 3: 1`. This is
+how msiexec reads the path, not something in the MSI (forum 18346).
+
+msiexec also returns to a PowerShell prompt at once, before the install
+ends. To wait for it and read its exit code, run it through `Start-Process`:
+
+```
+(Start-Process msiexec.exe -Wait -PassThru -ArgumentList '/i', "$PWD\fog-agent-1.2.3-x64.msi", '/qn', 'SERVER=https://fog.example.org/fog', 'CAFINGERPRINT=50:02:7A:...', '/l*v', 'C:\fog-agent-install.log').ExitCode
+```
+
+`0` is success. `3010` is success that needs a reboot.
+
 ## What the installer does, in order
 
 - removes the legacy client ("FOG Service", fog-client 0.x) if it is
