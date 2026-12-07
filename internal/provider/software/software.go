@@ -11,6 +11,7 @@ import (
 	"slices"
 	"sort"
 	"strings"
+	"time"
 
 	"github.com/FOGProject/fog-agent/internal/procs"
 )
@@ -252,8 +253,10 @@ func Converge(ctx context.Context, b Backend, entries []Entry, retained ...Entry
 	if acted {
 		// Re-read rather than trust the exit code: the version the host
 		// has now is the report's point.
+		// Wait only on a list that read: an old list still holds every
+		// package the pass removed.
 		if after, err := b.Installed(ctx); err == nil {
-			installed = after
+			installed = waitForRemovals(ctx, b, reports, after)
 		}
 	}
 	for i := range reports {
@@ -268,6 +271,71 @@ func Converge(ctx context.Context, b Backend, entries []Entry, retained ...Entry
 		}
 	}
 	return reports
+}
+
+// removalPoll is how often waitForRemovals reads the installed list again.
+// A variable so the tests do not wait.
+var removalPoll = 10 * time.Second
+
+// MaxRemovalWait caps the wait for a package that an uninstall left listed.
+// The whole software pass waits, and the snapins after it. A slower
+// uninstaller gets one false timeout, and the next pass reports converged.
+const MaxRemovalWait = 300
+
+// waitForRemovals handles an uninstall that exited 0 while the package is
+// still installed. Some uninstallers start a copy of themselves and exit at
+// once. WinGet runs Steam's uninstall.exe without /S. The copy waits for a
+// click that a service cannot give, and WinGet reports success (forum
+// 18351). So the list is read again until the package goes or the limit
+// passes. The limit is the entry's timeout, at most MaxRemovalWait seconds,
+// counted from the end of the pass's actions. A package still listed is a
+// timeout, which the server counts as a failure. A cancelled context ends
+// the wait the same way. It returns the last list read.
+func waitForRemovals(ctx context.Context, b Backend, reports []Report, installed map[string]string) map[string]string {
+	start := time.Now()
+	var waiting []*Report
+	for i := range reports {
+		r := &reports[i]
+		if r.Action == Uninstall && r.Status == StatusRemoved && r.ExitCode == 0 {
+			waiting = append(waiting, r)
+		}
+	}
+	for {
+		// Keep only the reports whose package is still listed and whose
+		// limit has not passed. The rest of them become timeouts.
+		still := waiting[:0]
+		for _, r := range waiting {
+			if _, there := installed[strings.ToLower(r.Entry.Package)]; !there {
+				continue
+			}
+			limit := min(r.Entry.Timeout, MaxRemovalWait)
+			if limit <= 0 {
+				limit = MaxRemovalWait
+			}
+			if ctx.Err() != nil || time.Since(start) >= time.Duration(limit)*time.Second {
+				r.Status = StatusTimeout
+				waited := int(time.Since(start).Seconds())
+				r.Details = procs.Clip(fmt.Sprintf("The uninstaller exited 0, but %s is still installed after %ds. "+
+					"It can wait for a click that the service cannot give. Check the machine for a stuck uninstaller. "+
+					"Then uninstall the package with a snapin that uses its silent switch.\n%s", r.Entry.Package, waited, r.Details), MaxDetails)
+				continue
+			}
+			still = append(still, r)
+		}
+		waiting = still
+		if len(waiting) == 0 {
+			return installed
+		}
+		select {
+		case <-ctx.Done():
+		case <-time.After(removalPoll):
+		}
+		if ctx.Err() == nil {
+			if after, err := b.Installed(ctx); err == nil {
+				installed = after
+			}
+		}
+	}
 }
 
 // Keeper is the optional half of a Backend that knows which installed
