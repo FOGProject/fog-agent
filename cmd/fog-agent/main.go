@@ -1471,7 +1471,7 @@ func runSoftware(ctx context.Context, st *enroll.State, client *enroll.Client, r
 		if ok, _ := b.Available(); !ok {
 			missing = append(missing, name)
 		}
-		rs := software.Converge(ctx, b, groups[name])
+		rs := software.Converge(ctx, b, groups[name], software.RetainedEntries(name, *policy)...)
 		reports = append(reports, rs...)
 		// Exclusive level: after the assigned entries, remove what is
 		// installed and neither assigned nor protected. Not reported per

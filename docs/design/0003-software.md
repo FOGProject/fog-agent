@@ -140,8 +140,29 @@ when a status row is written, so a reporting host does not wake itself.
 - `choco.go`: `choco list --limit-output --local-only` for detection (one
   call per converge, parsed as `id|version` lines); `choco install <pkg> -y
   -r --no-progress [--version V --force] [--source S] <args>`; `choco
-  upgrade` for `latest`; `choco uninstall <pkg> -y -r`. Same process group,
-  kill and timeout handling as the snapin runner. Binary missing or not
+  upgrade` for `latest`; `choco uninstall <pkg> -y -r`. A meta package such
+  as `putty` only installs `putty.portable`, which holds the program. So an
+  uninstall also removes the orphans the package leaves (`Orphaner`, forum
+  18351).
+  - The orphans are the installed dependency closure of the package. The
+    agent reads it from the nuspecs before the uninstall, against a fresh
+    installed list.
+  - `Keep` protects what other installed packages and present entries need.
+    It also protects Chocolatey and its extensions.
+  - A package that any entry names is left to that entry. A disabled
+    entry's package (the `retain` list) is also left alone.
+  - The agent does not use `choco uninstall --remove-dependencies`. That
+    flag removes a dependency that an entry assigns. It can also remove
+    Chocolatey itself.
+  - A failed orphan removal is the entry's result.
+  - When the orphans are unknown (a nuspec does not read), the agent
+    removes nothing. The entry is `cannot_run`, and the details name the
+    package. That includes the package's own nuspec. A package with no
+    installed dependencies skips the check of the other packages. A package
+    an earlier entry already removed in the same pass is a no-op.
+
+  The process group, kill and timeout handling are the same as in the
+  snapin runner. Binary missing or not
   executable is `cannot_run` with the path in the details, which is what the
   docs today tell admins to look for.
 - Convergence runs when the revision changes and at a drift interval (server
