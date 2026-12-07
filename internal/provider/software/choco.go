@@ -7,6 +7,7 @@ import (
 	"os"
 	"path/filepath"
 	"runtime"
+	"sort"
 	"strconv"
 	"strings"
 	"time"
@@ -149,6 +150,68 @@ func (c *Choco) Upgrade(ctx context.Context, e Entry) Result {
 // Uninstall implements Backend.
 func (c *Choco) Uninstall(ctx context.Context, e Entry) Result {
 	return c.run(ctx, e.Timeout, UninstallArgs(e)...)
+}
+
+// Orphans implements Orphaner. The candidates are the installed dependency
+// closure of id, read from the nuspecs. Keep then protects what every other
+// installed package and every present entry needs, plus Chocolatey and its
+// extensions. A package any entry names is left to that entry.
+// `choco uninstall --remove-dependencies` is not used: it removes a
+// dependency that an entry assigns, and Chocolatey itself.
+func (c *Choco) Orphans(ctx context.Context, id string, entries []Entry, installed map[string]string) ([]string, error) {
+	closure := map[string]bool{id: true}
+	queue := []string{id}
+	for len(queue) > 0 {
+		p := queue[0]
+		queue = queue[1:]
+		deps, err := c.deps(p)
+		if err != nil {
+			return nil, fmt.Errorf("dependencies of %s: %w", p, err)
+		}
+		for _, d := range deps {
+			if _, there := installed[d]; there && !closure[d] {
+				closure[d] = true
+				queue = append(queue, d)
+			}
+		}
+	}
+	if len(closure) == 1 {
+		// No installed dependencies: nothing to protect, and no reason to
+		// read the nuspec of every other package.
+		return nil, nil
+	}
+	// named: an entry that names a package manages it. An absent entry runs
+	// its own uninstall, so it is not an orphan of this one either.
+	named := map[string]bool{}
+	var others []Entry
+	for _, e := range entries {
+		named[strings.ToLower(e.Package)] = true
+		if e.State != StateAbsent {
+			others = append(others, e)
+		}
+	}
+	// Every other installed package counts as present, so Keep protects
+	// what it depends on.
+	for p := range installed {
+		if !closure[p] {
+			others = append(others, Entry{Package: p, State: StatePresent})
+		}
+	}
+	keep, _, err := c.Keep(ctx, others, installed)
+	if err != nil {
+		return nil, err
+	}
+	var out []string
+	for p := range closure {
+		if p != id && !keep[p] && !named[p] {
+			out = append(out, p)
+		}
+	}
+	sort.Strings(out)
+	if ordered := c.removalOrder(out); ordered != nil {
+		return ordered, nil
+	}
+	return out, nil
 }
 
 // lib is the directory holding one subdirectory per installed package:

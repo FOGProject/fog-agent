@@ -11,6 +11,8 @@ import (
 	"slices"
 	"sort"
 	"strings"
+
+	"github.com/FOGProject/fog-agent/internal/procs"
 )
 
 // Entry is one package the server wants held in a state on this host.
@@ -213,7 +215,9 @@ type Report struct {
 // Converge runs the set in order against one backend and returns a report
 // per entry. One installed-list call before, one after when anything
 // ran, so every report carries the version the host actually ended with.
-func Converge(ctx context.Context, b Backend, entries []Entry) []Report {
+// retained is the packages of disabled entries (RetainedEntries). An
+// uninstall never removes them as orphans.
+func Converge(ctx context.Context, b Backend, entries []Entry, retained ...Entry) []Report {
 	reports := make([]Report, 0, len(entries))
 	if ok, why := b.Available(); !ok {
 		for _, e := range entries {
@@ -238,7 +242,7 @@ func Converge(ctx context.Context, b Backend, entries []Entry) []Report {
 		case Upgrade:
 			r.Status, r.ExitCode, r.Details = fill(StatusUpgraded, b.Upgrade(ctx, e))
 		case Uninstall:
-			r.Status, r.ExitCode, r.Details = fill(StatusRemoved, b.Uninstall(ctx, e))
+			r.Status, r.ExitCode, r.Details = fill(StatusRemoved, uninstallWithOrphans(ctx, b, e, append(entries[:len(entries):len(entries)], retained...)))
 		}
 		if action != None {
 			acted = true
@@ -276,6 +280,58 @@ type Keeper interface {
 	// ids. An error means the protected set is unknown, and nothing is
 	// removed.
 	Keep(ctx context.Context, assigned []Entry, installed map[string]string) (keep map[string]bool, order []string, err error)
+}
+
+// Orphaner is the optional half of a Backend whose packages install other
+// packages. A Chocolatey meta package such as putty only installs
+// putty.portable, and that package holds the program (forum 18351).
+type Orphaner interface {
+	// Orphans returns, in removal order, the packages that id depends on
+	// and that nothing else needs: no other installed package, no entry,
+	// and no plumbing the backend keeps. Call it before id is removed. An
+	// error means the set is unknown.
+	Orphans(ctx context.Context, id string, entries []Entry, installed map[string]string) ([]string, error)
+}
+
+// uninstallWithOrphans removes the entry's package, then the orphans its
+// removal leaves. Each orphan removal adds one line to the details. The
+// result is the first failure, else the entry's own. A failed orphan counts:
+// the program can still be installed, so success would be a false report.
+// When the orphans are unknown, nothing is removed and the entry cannot
+// run. The meta package stays, so the next pass tries again.
+func uninstallWithOrphans(ctx context.Context, b Backend, e Entry, entries []Entry) Result {
+	o, ok := b.(Orphaner)
+	if !ok {
+		return b.Uninstall(ctx, e)
+	}
+	// Read the list again: an earlier entry in this pass can have changed it.
+	installed, err := b.Installed(ctx)
+	if err != nil {
+		return Result{Status: StatusCannotRun, Details: "not uninstalled: installed list: " + err.Error()}
+	}
+	if _, there := installed[strings.ToLower(e.Package)]; !there {
+		// An earlier entry in this pass removed it with its own orphans.
+		return Result{Details: e.Package + " was already removed in this pass"}
+	}
+	// Read the dependencies now: the uninstall deletes what they are read from.
+	orphans, err := o.Orphans(ctx, strings.ToLower(e.Package), entries, installed)
+	if err != nil {
+		return Result{Status: StatusCannotRun, Details: "not uninstalled: the packages it installed are unknown: " + err.Error() + "; reinstall the package named there"}
+	}
+	r := b.Uninstall(ctx, e)
+	if r.Status != "" || r.ExitCode != 0 {
+		return r
+	}
+	for _, id := range orphans {
+		u := b.Uninstall(ctx, Entry{Backend: e.Backend, Package: id, State: StateAbsent, Timeout: e.Timeout})
+		_, code, detail := fill(StatusRemoved, u)
+		r.Details += fmt.Sprintf("\ndependency %s: exit %d (%s)", id, code, firstLine(strings.TrimSpace(detail)))
+		if r.Status == "" && r.ExitCode == 0 && (u.Status != "" || u.ExitCode != 0) {
+			r.Status, r.ExitCode = u.Status, u.ExitCode
+		}
+	}
+	r.Details = procs.Clip(r.Details, MaxDetails)
+	return r
 }
 
 // Unwanted returns the installed ids exclusive removal should uninstall, in
@@ -350,13 +406,7 @@ func ConvergeExclusive(ctx context.Context, name string, b Backend, entries []En
 	// A retained package is managed like an assigned one for protection
 	// (Unwanted skips it, Keep follows its dependencies), but it is not an
 	// entry the pass above had to install.
-	managed := append([]Entry(nil), entries...)
-	for _, r := range policy.Retain {
-		if strings.EqualFold(r.Backend, name) {
-			managed = append(managed, Entry{Backend: name, Package: r.Package, State: stateRetained})
-		}
-	}
-	entries = managed
+	entries = append(append([]Entry(nil), entries...), RetainedEntries(name, policy)...)
 	var keep map[string]bool
 	var order []string
 	if k, ok := b.(Keeper); ok {
@@ -375,6 +425,18 @@ func ConvergeExclusive(ctx context.Context, name string, b Backend, entries []En
 		removed = append(removed, id)
 	}
 	return removed
+}
+
+// RetainedEntries turns the policy's retain items for backend name into
+// entries. Exclusive removal and orphan removal both treat them as managed.
+func RetainedEntries(name string, policy Policy) []Entry {
+	var out []Entry
+	for _, r := range policy.Retain {
+		if strings.EqualFold(r.Backend, name) {
+			out = append(out, Entry{Backend: name, Package: r.Package, State: stateRetained})
+		}
+	}
+	return out
 }
 
 // orderRemovals puts ids in the preferred order: those named in order first,
