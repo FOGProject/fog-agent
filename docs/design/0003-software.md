@@ -101,6 +101,24 @@ the host's Software tab.
 `state=absent` with the package present runs `uninstall`; with it absent
 does nothing and reports `converged`.
 
+An uninstall that exits 0 is not trusted alone. Some uninstallers start a
+copy of themselves and exit at once. WinGet runs Steam's `uninstall.exe`
+without `/S`. The copy waits for a click that a service cannot give (forum
+18351). So the agent reads the installed list again every 10 seconds, until
+the package goes or the limit passes.
+
+- The limit is the entry's timeout, at most `MaxRemovalWait` (300 seconds).
+  It counts from the end of the pass's actions. The whole software pass
+  waits, and the snapins after it, so the cap keeps a stuck uninstaller from
+  holding them for the full entry timeout on every pass.
+- A package still listed at the limit is reported as `timeout`. The server
+  counts that as a failure. A cancelled context ends the wait the same way.
+- The agent waits only when the list after the actions reads. The list from
+  before the pass still holds every package the pass removed.
+- An install that exits 0 is not checked this way. `winget export` lists
+  only the packages it matches to a source, so a missing package is not
+  proof of a failed install.
+
 ## 4. Protocol
 
 One new capability, `software`, alongside `hostname`, `taskreboot` and

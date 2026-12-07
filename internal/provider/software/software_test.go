@@ -67,7 +67,15 @@ type fake struct {
 	listErr   error
 	calls     []string
 	exit      map[string]int
+	// linger is how many list reads an uninstalled package stays listed
+	// for, as with an uninstaller that finishes late. lingerForever never
+	// goes. lingering holds the counts of the packages uninstalled so far.
+	linger    map[string]int
+	lingering map[string]int
 }
+
+// lingerForever is a linger count that never runs out.
+const lingerForever = -1
 
 func (f *fake) Available() (bool, string) {
 	if !f.available {
@@ -84,6 +92,17 @@ func (f *fake) Installed(context.Context) (map[string]string, error) {
 	for k, v := range f.installed {
 		out[k] = v
 	}
+	for k, n := range f.lingering {
+		out[k] = "lingering"
+		if n == lingerForever {
+			continue
+		}
+		if n--; n == 0 {
+			delete(f.lingering, k)
+		} else {
+			f.lingering[k] = n
+		}
+	}
 	return out, nil
 }
 func (f *fake) act(kind string, e Entry) Result {
@@ -93,6 +112,12 @@ func (f *fake) act(kind string, e Entry) Result {
 		switch kind {
 		case "uninstall":
 			delete(f.installed, e.Package)
+			if n, ok := f.linger[e.Package]; ok {
+				if f.lingering == nil {
+					f.lingering = map[string]int{}
+				}
+				f.lingering[e.Package] = n
+			}
 		default:
 			v := e.Version
 			if v == "" || v == VersionLatest {
