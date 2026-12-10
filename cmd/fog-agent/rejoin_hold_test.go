@@ -135,5 +135,33 @@ func TestDomainMismatchNamesBothSides(t *testing.T) {
 		if !strings.HasPrefix(got, "directory rejoin domain mismatch: ") || !strings.Contains(got, c.want) {
 			t.Fatalf("%s: %q does not contain %q", c.op, got, c.want)
 		}
+		if !strings.HasSuffix(got, "; check the host's Active Directory tab in FOG") {
+			t.Fatalf("%s: %q does not say what to check", c.op, got)
+		}
+	}
+}
+
+// The poll loop's rejoin step reports the hold: two polls with the same
+// blocked plan send one item-less directory result.
+func TestRejoinPollReportsAHold(t *testing.T) {
+	rr := &resultRecorder{}
+	c := rr.client(t)
+	st, err := enroll.Load(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	st.Config.HostID = 177
+	holds := &holdReporter{}
+	plan := &directoryjoin.RejoinPlan{Phase: "blocked", Reason: "directory_dc_unreachable"}
+	for i := 0; i < 2; i++ {
+		if refused := rejoinPoll(context.Background(), st, c, plan, "abc", holds, &sayer{}); refused {
+			t.Fatalf("poll %d: a blocked plan is not a refusal", i+1)
+		}
+	}
+	if len(rr.requests) != 1 {
+		t.Fatalf("two polls of a blocked plan sent %d results, want 1", len(rr.requests))
+	}
+	if _, ok := rr.requests[0]["item"]; ok {
+		t.Fatalf("hold result carries an item: %v", rr.requests[0])
 	}
 }

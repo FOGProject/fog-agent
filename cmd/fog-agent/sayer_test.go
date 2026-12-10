@@ -64,4 +64,16 @@ func TestSayerDropsLinesRepeatedEveryPoll(t *testing.T) {
 	if got := strings.Count(buf.String(), "\n"); got != 4 {
 		t.Fatalf("the outage and the recovered poll printed %d lines, want 4:\n%s", got, buf.String())
 	}
+
+	// An outage, a good poll that says nothing, then the same outage: the
+	// outage's return is news.
+	buf.Reset()
+	s.nextPoll()
+	s.say("poll: cannot find the FOG server")
+	s.nextPoll()
+	s.nextPoll()
+	s.say("poll: cannot find the FOG server")
+	if got := strings.Count(buf.String(), "\n"); got != 2 {
+		t.Fatalf("an outage around a silent poll printed %d lines, want 2:\n%s", got, buf.String())
+	}
 }

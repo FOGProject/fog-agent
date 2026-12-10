@@ -104,11 +104,28 @@ func domainMismatch(operation, planned, observed string) string {
 	if observed != "" {
 		where = "is in domain " + observed
 	}
-	if operation == "join" {
-		return "directory rejoin domain mismatch: the server planned a join, and this PC " + where
+	// A join plan names no domain worth printing: the PC is not meant to be
+	// in one yet, so the PC's own domain is the fact that matters.
+	plan := "a join"
+	if operation != "join" {
+		plan = "a " + operation + " in domain " + planned
 	}
-	return "directory rejoin domain mismatch: the server planned a " + operation + " in domain " + planned +
-		", and this PC " + where + "; check the host's Active Directory tab in FOG"
+	return "directory rejoin domain mismatch: the server planned " + plan + ", and this PC " + where +
+		"; check the host's Active Directory tab in FOG"
+}
+
+// rejoinPoll runs this poll's rejoin plan and says whether the agent refused
+// it. A hold on the rename and the join goes to Agent Activity as well as to
+// this PC's log (fog-agent#84).
+func rejoinPoll(ctx context.Context, st *enroll.State, c *enroll.Client, plan *directoryjoin.RejoinPlan, revision string, holds *holdReporter, out *sayer) (refused bool) {
+	err := processRejoin(ctx, st, c, plan, out)
+	line := rejoinHoldLine(plan, err)
+	if err != nil {
+		// processRejoin says a blocked plan's line itself, not an error's.
+		out.say(line)
+	}
+	holds.observe(ctx, c, revision, line, out)
+	return err != nil
 }
 
 // rejoinHoldLine says why this poll's rejoin holds the rename and the domain
