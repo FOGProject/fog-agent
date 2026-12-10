@@ -4,6 +4,7 @@ import (
 	"crypto/sha256"
 	"encoding/hex"
 	"encoding/json"
+	"fmt"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -248,7 +249,13 @@ func TestConcurrentReserveAndArchiveRemainCompatible(t *testing.T) {
 		old := verifiedArchiveAttempt()
 		putAttempt(t, dir, old)
 		reserved := validDirectoryAttempt()
-		reserved.Plan.AttemptID = string("0123456789abcdef"[i%16]) + reserved.Plan.AttemptID[1:]
+		// Never the old marker's ID ("a" x 32). Iteration 10 used to build
+		// exactly that, so a reserve that won the race read as the old
+		// marker left active (fog-agent#85).
+		reserved.Plan.AttemptID = fmt.Sprintf("%032x", i+1)
+		if reserved.Plan.AttemptID == old.Plan.AttemptID {
+			t.Fatalf("iteration %d reserves the old marker's attempt ID", i)
+		}
 
 		start := make(chan struct{})
 		var wg sync.WaitGroup
