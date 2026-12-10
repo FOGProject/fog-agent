@@ -133,6 +133,21 @@ fresh agent and on a build that has just learned a capability. `want_state`
 asks for the state even when that revision is current: the software drift
 check needs the set without anything having moved.
 
+The request also carries the name the machine runs under now:
+
+```json
+{"agent_version": "1.2.3", "applied_revision": "3f1c9a0b2d4e5f60", "hostname": "LAB-PC-07"}
+```
+
+The agent sends `hostname` on every poll. The server uses it only when
+`FOG_AGENT_NAME_FROM_CLIENT` is on, the host has Hostname Changer off, and
+the request comes from the host's directory seat (the Windows seat, else
+the only seat; design 0019). The server takes the part before the first
+dot and compares it case-insensitively. It refuses an unsafe name or a name
+another host has. It audits each rename as `agent.rename`. An older agent
+sends no name, and the host keeps its name. An older server ignores the
+field. A name the agent cannot read is omitted.
+
 The request also carries **facts** -- what the agent has observed about its
 own host, as opposed to what it has applied:
 

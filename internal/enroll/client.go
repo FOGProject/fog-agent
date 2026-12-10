@@ -177,6 +177,9 @@ type PollRequest struct {
 	Features             []string              `json:"features,omitempty"`
 	Identity             *identity.Host        `json:"identity,omitempty"`
 	AgentVersion         string                `json:"agent_version"`
+	// Hostname is the name the machine runs under now. How the server uses
+	// it is in protocol-v1.md, poll.
+	Hostname string `json:"hostname,omitempty"`
 	// AppliedRevision is the revision this agent last applied, compared
 	// by the server for equality only: the desired state rides the answer
 	// when it differs. Empty means "send it".

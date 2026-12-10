@@ -1742,6 +1742,11 @@ func newPollRequest(st *enroll.State, skipDirectory bool) enroll.PollRequest {
 		attachDirectoryContext(st, &req)
 	}
 	req.Features = append(req.Features, enroll.SoftwareBackendsFeature)
+	// The name is sent on every poll. A read error leaves it empty (omitted)
+	// and is not logged: it must not fail or spam the poll.
+	if name, err := hostname.Current(); err == nil {
+		req.Hostname = name
+	}
 	return req
 }
 
