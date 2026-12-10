@@ -77,3 +77,20 @@ func TestSayerDropsLinesRepeatedEveryPoll(t *testing.T) {
 		t.Fatalf("an outage around a silent poll printed %d lines, want 2:\n%s", got, buf.String())
 	}
 }
+
+// A line said at startup, before the first poll, is not said again by the
+// first poll (update probation is checked at both places).
+func TestSayerKeepsStartupLineIntoFirstPoll(t *testing.T) {
+	var buf bytes.Buffer
+	saved := logOut
+	logOut = &buf
+	defer func() { logOut = saved }()
+
+	s := &sayer{}
+	s.say("update: on probation")
+	s.nextPoll()
+	s.say("update: on probation")
+	if got := strings.Count(buf.String(), "\n"); got != 1 {
+		t.Fatalf("a startup line printed %d times, want 1:\n%s", got, buf.String())
+	}
+}

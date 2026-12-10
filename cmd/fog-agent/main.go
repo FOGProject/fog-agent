@@ -165,10 +165,15 @@ func (s *sayer) say(msg string) {
 
 // nextPoll starts a new poll: this poll's lines become the ones not to repeat.
 // It also forgets the last line. Otherwise an error, then a silent good poll,
-// then the same error, hides the error's return.
+// then the same error, hides the error's return. The first call keeps the
+// last line: startup lines are in no poll, so only the last line stops the
+// first poll from saying a startup line again (the update probation line).
 func (s *sayer) nextPoll() {
+	first := s.cur == nil
 	s.prev, s.cur = s.cur, map[string]bool{}
-	s.last = ""
+	if !first {
+		s.last = ""
+	}
 }
 
 // commonFlags are shared by enroll and run.
