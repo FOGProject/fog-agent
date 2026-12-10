@@ -97,6 +97,73 @@ func blockedReasonHint(reason string) string {
 	return blockedReasonHints[reason]
 }
 
+// domainMismatch is the error for a plan whose domain does not fit this PC:
+// what the server planned, and where the PC is.
+func domainMismatch(operation, planned, observed string) string {
+	where := "is in a workgroup"
+	if observed != "" {
+		where = "is in domain " + observed
+	}
+	if operation == "join" {
+		return "directory rejoin domain mismatch: the server planned a join, and this PC " + where
+	}
+	return "directory rejoin domain mismatch: the server planned a " + operation + " in domain " + planned +
+		", and this PC " + where + "; check the host's Active Directory tab in FOG"
+}
+
+// rejoinHoldLine says why this poll's rejoin holds the rename and the domain
+// join: the agent refused the plan (err), or the server blocked it. "" means
+// the rejoin holds nothing for a reason the server cannot already see.
+func rejoinHoldLine(plan *directoryjoin.RejoinPlan, err error) string {
+	if err != nil {
+		return "directory rejoin: " + err.Error()
+	}
+	if plan != nil && plan.Phase == "blocked" {
+		line := "directory rejoin: blocked (" + plan.Reason + ")"
+		if h := blockedReasonHint(plan.Reason); h != "" {
+			line += ": " + h
+		}
+		return line
+	}
+	return ""
+}
+
+// holdReporter tells the server once when the rejoin holds the rename and the
+// domain join (fog-agent#84). Without it the hold shows only in this PC's
+// log, and Agent Activity shows nothing (forum 18352). A hold is reported
+// only when the same line holds two polls in a row, so a block that the next
+// poll clears (directory_observation_required on the first poll) is not news.
+type holdReporter struct {
+	seen, reported string
+}
+
+// observe takes this poll's hold line ("" for no hold) and reports it when it
+// held the previous poll too and has not been reported yet.
+func (h *holdReporter) observe(ctx context.Context, c *enroll.Client, revision, line string, out *sayer) {
+	if line == "" {
+		h.seen, h.reported = "", ""
+		return
+	}
+	if line != h.seen {
+		h.seen = line
+		return
+	}
+	if line == h.reported {
+		return
+	}
+	// No item, so the server writes one Agent Activity line and nothing
+	// else. A directory result with an item would stamp a join attempt and
+	// start the join cooldown.
+	_, err := c.Result(ctx, enroll.ResultRequest{Revision: revision, Capability: "directory",
+		Status: provider.StatusFailed, Detail: "rename and domain join held: " + line})
+	if err != nil {
+		// Not marked reported, so the next poll tries again.
+		out.say("directory rejoin: could not report the hold to the server: " + err.Error())
+		return
+	}
+	h.reported = line
+}
+
 // identityUnconfirmed picks the line for a failed identity check: a
 // conflict needs the operator to fix a host record, not the network.
 func identityUnconfirmed(err error) string {
@@ -284,7 +351,9 @@ func processRejoin(ctx context.Context, st *enroll.State, c *enroll.Client, p *d
 			return errors.New("directory rejoin does not support this machine role")
 		}
 		if (p.Operation == "join" && o.Domain != "") || (p.Operation != "join" && !strings.EqualFold(o.Domain, p.Domain)) {
-			return errors.New("directory rejoin domain mismatch")
+			// Name the plan and the PC, so the log says which side is wrong
+			// (forum 18352: a workgroup PC got a plan for a domain member).
+			return errors.New(domainMismatch(p.Operation, p.Domain, o.Domain))
 		}
 		if !strings.EqualFold(o.CurrentName, p.ExpectedCurrent) || !strings.EqualFold(o.PendingName, p.ExpectedPending) {
 			return errors.New("directory operation names changed before reservation")
