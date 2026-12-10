@@ -131,19 +131,48 @@ var logOut io.Writer = os.Stderr
 // same state every few minutes writes one line per change of state, not
 // one per iteration (design doc 5.1: informative, never noisy). Under
 // the service each line is stamped, since nothing else dates it.
+//
+// A poll can say several lines. The last-line rule alone let three
+// alternating lines print every poll (forum 18352). So the poll loop calls
+// nextPoll. A line the previous poll said is not said again. A line that
+// skips a poll and comes back is said again, because that is a change of
+// state.
 type sayer struct {
 	last string
+	// prev holds the lines of the previous poll, and cur the lines of this
+	// one. Both stay nil without nextPoll, so retryOut and the other sayers
+	// outside the poll loop keep the last-line rule only.
+	prev, cur map[string]bool
 }
 
 func (s *sayer) say(msg string) {
-	if msg != s.last {
-		// Remember the unstamped line: a stamped one never equals the next
-		// call's msg, and the service then logged every repeat.
-		s.last = msg
-		if logOut != os.Stderr {
-			msg = time.Now().Format(time.RFC3339) + " " + msg
-		}
-		fmt.Fprintln(logOut, msg)
+	if s.cur != nil {
+		// Marked even when suppressed, so a line that repeats every poll
+		// stays suppressed.
+		s.cur[msg] = true
+	}
+	if msg == s.last || s.prev[msg] {
+		return
+	}
+	// Remember the unstamped line: a stamped one never equals the next
+	// call's msg, and the service then logged every repeat.
+	s.last = msg
+	if logOut != os.Stderr {
+		msg = time.Now().Format(time.RFC3339) + " " + msg
+	}
+	fmt.Fprintln(logOut, msg)
+}
+
+// nextPoll starts a new poll: this poll's lines become the ones not to repeat.
+// It also forgets the last line. Otherwise an error, then a silent good poll,
+// then the same error, hides the error's return. The first call keeps the
+// last line: startup lines are in no poll, so only the last line stops the
+// first poll from saying a startup line again (the update probation line).
+func (s *sayer) nextPoll() {
+	first := s.cur == nil
+	s.prev, s.cur = s.cur, map[string]bool{}
+	if !first {
+		s.last = ""
 	}
 }
 
@@ -503,7 +532,10 @@ func runAgent(ctx context.Context, args []string) error {
 	// so the first pass sends no second request.
 	probedAtStart := true
 	watch := &sessionWatcher{}
+	// Reports a rejoin hold on the rename and the join to the server, once.
+	holds := &holdReporter{}
 	for {
+		out.nextPoll()
 		// Checked every time round, not only at start. A binary that
 		// crashes is the service manager's problem and it has recovery
 		// actions for it; the case this catches is the quieter one --
@@ -617,11 +649,7 @@ func runAgent(ctx context.Context, args []string) error {
 			} else {
 				directoryCheckChanged = changed
 			}
-			operationBlocked := false
-			if e := processRejoin(ctx, st, client, resp.DirectoryRejoin, out); e != nil {
-				out.say("directory rejoin: " + e.Error())
-				operationBlocked = true
-			}
+			operationBlocked := rejoinPoll(ctx, st, client, resp.DirectoryRejoin, resp.Revision, holds, out)
 			if (resp.DirectoryHold || operationBlocked || resp.DirectoryRejoin != nil) && resp.State != nil {
 				holdDirectoryState(resp.State, hostname.Current)
 				directoryHeld = true
