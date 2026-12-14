@@ -100,7 +100,7 @@ func ProbeCA(ctx context.Context, serverURL string) (*CAProbe, error) {
 			"A web UI on a public or corporate certificate has to be reached by the name on that certificate, "+
 			// The MSI wizard shows this text too, and it has no certificate
 			// field, so name the msiexec property beside the CLI flag.
-			"from a machine that trusts its issuer; otherwise give the installer the root CA's file: "+
+			"from a machine that trusts its issuer; otherwise give the installer the CA's file, with its intermediate if the server does not send one: "+
 			"CA=<file> on the msiexec command line, or --ca <file> to fog-agent setup",
 		pinErr, u.Host, verr.Err)
 }
