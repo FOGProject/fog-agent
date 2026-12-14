@@ -38,20 +38,63 @@ func ArchiveVerifiedAttempt(dir string, expected *Attempt) error {
 		if expected == nil || current == nil || current.Phase != "verified" || !reflect.DeepEqual(current, expected) {
 			return errors.New("directory verified marker changed; archive refused")
 		}
-		path := AttemptPath(dir)
-		data, err := os.ReadFile(path)
+		return archiveAttemptLocked(dir, "verified")
+	})
+}
+
+// archiveAttemptLocked moves the active marker to a history file named for
+// its phase and the digest of its bytes. The caller holds the marker lock and
+// has checked the snapshot.
+func archiveAttemptLocked(dir, phase string) error {
+	path := AttemptPath(dir)
+	data, err := os.ReadFile(path)
+	if err != nil {
+		return err
+	}
+	digest := sha256.Sum256(data)
+	dest := filepath.Join(dir, "directory-rejoin-"+phase+"-"+hex.EncodeToString(digest[:])+".json")
+	if _, err = os.Lstat(dest); !os.IsNotExist(err) {
+		return errors.New("directory " + phase + " archive already exists or cannot be inspected")
+	}
+	if err = archiveAttemptFile(path, dest); err != nil {
+		return err
+	}
+	return syncAttemptDir(dir)
+}
+
+// ValidateClearedFailure permits retiring a failed marker only when the
+// server names this exact attempt as one an operator cleared with "Clear
+// directory operation review" (forum 18363). A failed marker holds a native
+// error code, so the call returned; the operator's review is what makes it
+// safe to set aside. Retry permission alone never does.
+func ValidateClearedFailure(a *Attempt, p RejoinPlan, hostID int, fingerprint string) error {
+	if a == nil || a.Version != 2 || a.Plan.Version != 2 || a.Phase != "failed" ||
+		a.NativeStatus == nil || *a.NativeStatus == 0 || a.RebootRequested ||
+		a.Plan.HostID != hostID || a.Fingerprint != fingerprint || len(fingerprint) != 64 ||
+		a.Plan.Validate(hostID) != nil || p.Version != 2 || p.Phase != "ready" ||
+		p.Validate(hostID) != nil || p.ClearedAttempt == "" || p.ClearedAttempt != a.Plan.AttemptID ||
+		a.Plan.AttemptID == p.AttemptID {
+		return errors.New("previous directory operation failed and no operator has cleared its review; use \"Clear directory operation review\" on the host's Active Directory tab in FOG")
+	}
+	return nil
+}
+
+// ArchiveClearedFailure rechecks the operator's clear and the exact marker
+// snapshot under the marker lock, then keeps the failed marker's bytes as
+// history, the same way a verified marker is kept.
+func ArchiveClearedFailure(dir string, expected *Attempt, p RejoinPlan, hostID int, fingerprint string) error {
+	return withAttemptLock(dir, func() error {
+		current, err := LoadAttempt(dir)
 		if err != nil {
 			return err
 		}
-		digest := sha256.Sum256(data)
-		dest := filepath.Join(dir, "directory-rejoin-verified-"+hex.EncodeToString(digest[:])+".json")
-		if _, err = os.Lstat(dest); !os.IsNotExist(err) {
-			return errors.New("directory verified archive already exists or cannot be inspected")
+		if expected == nil || current == nil || !reflect.DeepEqual(current, expected) {
+			return errors.New("directory failed marker changed; archive refused")
 		}
-		if err = archiveAttemptFile(path, dest); err != nil {
+		if err = ValidateClearedFailure(current, p, hostID, fingerprint); err != nil {
 			return err
 		}
-		return syncAttemptDir(dir)
+		return archiveAttemptLocked(dir, "failed")
 	})
 }
 

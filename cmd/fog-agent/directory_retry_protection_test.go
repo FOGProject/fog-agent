@@ -126,6 +126,88 @@ func TestProcessRejoinRetryAuthorizedCannotRetireUncertainMarkers(t *testing.T) 
 	}
 }
 
+// failedMarker writes a failed marker for an older attempt, as the agent
+// leaves one after a native error such as 0xAAC (forum 18363).
+func failedMarker(t *testing.T, st *enroll.State, fp string) (*directoryjoin.Attempt, []byte) {
+	t.Helper()
+	oldPlan := directoryOperationPlan("rebind", "existing")
+	oldPlan.AttemptID = strings.Repeat("c", 32)
+	oldPlan.ConfigRevision = strings.Repeat("d", 32)
+	code := uint32(0xaac)
+	marker := &directoryjoin.Attempt{Version: 2, Fingerprint: fp, Plan: oldPlan, Phase: "failed", NativeStatus: &code}
+	if err := directoryjoin.ReserveAttempt(st.Dir, marker); err != nil {
+		t.Fatal(err)
+	}
+	before, err := os.ReadFile(directoryjoin.AttemptPath(st.Dir))
+	if err != nil {
+		t.Fatal(err)
+	}
+	return marker, before
+}
+
+func TestProcessRejoinArchivesOperatorClearedFailureThenRunsNewPlan(t *testing.T) {
+	st, fp := p1RetryState(t, 71)
+	marker, before := failedMarker(t, st, fp)
+	newPlan := p1RetryReadyPlan(st.Config.HostID)
+	// An operator's clear is not a retry authorization; it needs none.
+	newPlan.RetryAuthorized = false
+	newPlan.ClearedAttempt = marker.Plan.AttemptID
+	starts, results, natives := 0, 0, 0
+	server := p1RetryTestServer(t, newPlan, &starts, &results)
+	defer server.Close()
+	oldObserve, oldRebind := observeRejoin, rebindDirectory
+	t.Cleanup(func() { observeRejoin, rebindDirectory = oldObserve, oldRebind })
+	observeRejoin = func(string) (directoryjoin.RejoinObservation, error) {
+		return directoryjoin.RejoinObservation{CurrentName: "A", PendingName: newPlan.ExpectedPending, Domain: newPlan.Domain, Role: "workstation"}, nil
+	}
+	rebindDirectory = func(_ context.Context, _ directoryjoin.Policy, got directoryjoin.RejoinPlan) (uint32, error) {
+		natives++
+		if got.AttemptID != newPlan.AttemptID {
+			t.Errorf("native call did not use the new plan: %+v", got)
+		}
+		return 0, nil
+	}
+	if err := processRejoin(context.Background(), st, &enroll.Client{ServerURL: server.URL, HTTP: server.Client()}, &newPlan, &sayer{}); err != nil {
+		t.Fatalf("cleared failure did not let the new plan run: %v", err)
+	}
+	got, err := directoryjoin.LoadAttempt(st.Dir)
+	if err != nil || got == nil || got.Plan.AttemptID != newPlan.AttemptID || got.Phase != "awaiting_reboot" {
+		t.Fatalf("new attempt not recorded: marker=%+v err=%v", got, err)
+	}
+	if got.Plan.ClearedAttempt != "" {
+		t.Fatalf("new marker stored the poll answer's clear: %q", got.Plan.ClearedAttempt)
+	}
+	sum := sha256.Sum256(before)
+	kept, err := os.ReadFile(filepath.Join(st.Dir, "directory-rejoin-failed-"+hex.EncodeToString(sum[:])+".json"))
+	if err != nil || !bytes.Equal(kept, before) {
+		t.Fatalf("failed marker not kept byte for byte as history: err=%v", err)
+	}
+	if starts != 1 || results != 1 || natives != 1 {
+		t.Fatalf("new plan did not run once: starts=%d results=%d native=%d", starts, results, natives)
+	}
+}
+
+func TestProcessRejoinKeepsFailedMarkerWithoutAMatchingClear(t *testing.T) {
+	for name, cleared := range map[string]string{"no clear": "", "another attempt": strings.Repeat("9", 32)} {
+		t.Run(name, func(t *testing.T) {
+			st, fp := p1RetryState(t, 71)
+			_, before := failedMarker(t, st, fp)
+			newPlan := p1RetryReadyPlan(st.Config.HostID)
+			newPlan.ClearedAttempt = cleared
+			starts, results := 0, 0
+			server := p1RetryTestServer(t, newPlan, &starts, &results)
+			defer server.Close()
+			if err := processRejoin(context.Background(), st, &enroll.Client{ServerURL: server.URL, HTTP: server.Client()}, &newPlan, &sayer{}); err == nil {
+				t.Fatal("a failed marker was retired without the operator's clear of that attempt")
+			}
+			after, err := os.ReadFile(directoryjoin.AttemptPath(st.Dir))
+			if err != nil || !bytes.Equal(before, after) || starts != 0 {
+				t.Fatalf("failed marker changed or plan started: err=%v starts=%d", err, starts)
+			}
+		})
+	}
+}
+
 func TestProcessRejoinRetryAuthorizedRejectsMismatchedReservedMarker(t *testing.T) {
 	for _, mismatch := range []string{"host", "fingerprint"} {
 		t.Run(mismatch, func(t *testing.T) {

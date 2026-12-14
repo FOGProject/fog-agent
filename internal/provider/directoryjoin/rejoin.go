@@ -40,6 +40,10 @@ type RejoinPlan struct {
 	DC              string        `json:"dc"`
 	Target          *RejoinObject `json:"target"`
 	Reason          string        `json:"reason,omitempty"`
+	// ClearedAttempt names this PC's failed attempt that an operator cleared
+	// on the server (forum 18363). Only a poll answer carries it; a marker
+	// never stores it.
+	ClearedAttempt string `json:"cleared_attempt,omitempty"`
 }
 
 var rejoinGUID = regexp.MustCompile(`(?i)^[a-f0-9]{8}-(?:[a-f0-9]{4}-){3}[a-f0-9]{12}$`)
@@ -65,7 +69,9 @@ func (p RejoinPlan) Validate(hostID int) error {
 	}
 	switch p.Operation {
 	case "join":
-		if p.Mode != "join" || p.TaskID <= 0 || p.Target != nil {
+		// Task 0 is a workgroup join with no Deploy behind it: the server
+		// plans one since FOG dev-branch 94df7c4b00 (forum 18363).
+		if p.Mode != "join" || p.Target != nil {
 			return errors.New("invalid task join plan")
 		}
 	case "rebind":

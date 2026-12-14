@@ -3,6 +3,7 @@ package main
 import (
 	"context"
 	"encoding/json"
+	"fmt"
 	"net/http"
 	"net/http/httptest"
 	"os"
@@ -112,8 +113,16 @@ func TestLocalDirectoryAttemptSummaryIsDerivedAndOmitsCloneFields(t *testing.T) 
 }
 
 func TestDeployTaskJoinFromWorkgroupVerifiesAfterOneNativeCall(t *testing.T) {
+	// Task 0 is the server's workgroup join with no Deploy behind it (forum
+	// 18363). The agent refused it as an invalid plan before.
+	for _, taskID := range []int{909, 0} {
+		t.Run(fmt.Sprintf("task %d", taskID), func(t *testing.T) { testWorkgroupJoinVerifies(t, taskID) })
+	}
+}
+
+func testWorkgroupJoinVerifies(t *testing.T, taskID int) {
 	plan := directoryjoin.RejoinPlan{
-		TaskID: 909, Version: 2, Operation: "join",
+		TaskID: taskID, Version: 2, Operation: "join",
 		AttemptID: strings.Repeat("a", 32), HostID: 71,
 		ConfigRevision: strings.Repeat("b", 32), Phase: "ready",
 		Name: "B", Domain: "corp.example", Mode: "join", DC: "dc.corp.example",
