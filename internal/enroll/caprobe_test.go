@@ -74,6 +74,11 @@ func TestProbeCARefusesACAThatDidNotSignTheServer(t *testing.T) {
 	if !strings.Contains(err.Error(), "public or corporate") {
 		t.Fatalf("the error does not point at the case it is: %v", err)
 	}
+	// The MSI wizard shows this text, and it cannot take --ca: the error
+	// must name the msiexec property as well (forum 18352).
+	if !strings.Contains(err.Error(), "CA=<file> on the msiexec command line") {
+		t.Fatalf("the error does not name the MSI's CA property: %v", err)
+	}
 }
 
 func TestProbeCAReportsAServerThatPublishesNothing(t *testing.T) {
