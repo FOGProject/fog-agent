@@ -36,6 +36,22 @@ func TestNativeError(t *testing.T) {
 	if got, want := JoinError(1326), NativeError(1326); got != want {
 		t.Errorf("JoinError(1326) = %q, want NativeError's %q", got, want)
 	}
+	// The rejoin log line reads the plan: the OU reading only where the
+	// native call sent an OU.
+	for _, tc := range []struct {
+		op, mode string
+		ou       bool
+	}{
+		{"join", "join", true},
+		{"rebind", "create", true},
+		{"rebind", "existing", false},
+		{"rename", "rename", false},
+	} {
+		got := RejoinPlan{Operation: tc.op, Mode: tc.mode}.FailureText(2)
+		if named := strings.Contains(got, "Active Directory tab"); named != tc.ou {
+			t.Errorf("%s/%s FailureText(2) = %q, OU reading %v, want %v", tc.op, tc.mode, got, named, tc.ou)
+		}
+	}
 	// A domain admin join account turns AD's reuse check off for every
 	// computer, so the 2732 advice must never suggest one (forum 18344).
 	if got := NativeError(2732); strings.Contains(strings.ToLower(got), "domain admin") {

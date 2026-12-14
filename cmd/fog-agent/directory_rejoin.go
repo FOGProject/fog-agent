@@ -447,13 +447,7 @@ func processRejoin(ctx context.Context, st *enroll.State, c *enroll.Client, p *d
 		a.NativeStatus = &code
 		if code != 0 {
 			a.Phase = "failed"
-			// Only a join passes an OU, so only a join gets the OU reading of
-			// status 2; a rename or rebind keeps the system text.
-			describe := directoryjoin.NativeError
-			if p.Operation == "join" {
-				describe = directoryjoin.JoinError
-			}
-			out.say(fmt.Sprintf("directory rejoin: failed: %s (native 0x%08x)", describe(code), code))
+			out.say(fmt.Sprintf("directory rejoin: failed: %s (native 0x%08x)", p.FailureText(code), code))
 			if err = directoryjoin.SaveAttempt(st.Dir, a); err != nil {
 				return err
 			}

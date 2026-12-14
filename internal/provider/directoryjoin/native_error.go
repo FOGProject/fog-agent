@@ -45,8 +45,8 @@ func NativeError(status uint32) string {
 	return syscall.Errno(status).Error()
 }
 
-// JoinError is NativeError for a status NetJoinDomain returned. Only a join
-// passes an OU, so only a join may blame one for status 2: LDAP "no such
+// JoinError is NativeError for a NetJoinDomain call that sent an OU. Only
+// such a call may blame the OU for status 2: LDAP "no such
 // object" reaches NetJoinDomain as ERROR_FILE_NOT_FOUND, and the system text
 // ("cannot find the file specified") names no file an admin could look for.
 // The usual cause is an OU that does not exist, is not a full distinguished
