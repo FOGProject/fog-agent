@@ -557,6 +557,12 @@ directory hold) and the machine's name differs from the host's name in the
 `hostname` block: the rename is still to come, though no restart reason
 exists yet. A host whose name already matches is never held this way.
 
+An entry with `"backend": "snapin"` also carries a `snapin` object: its
+detection rule, its revision, and the `install` and `uninstall` snapins.
+The agent fetches each from `GET /agent/v1/payload/software/<snapin id>`.
+Design [0020](0020-software-snapin-backend.md) gives the object and the
+rules. A snapin entry cannot use `latest`.
+
 `version` is `""` (any), `latest` (upgrade at every check) or an exact
 version (pinned; installed with `--force` when the host has another).
 `state` is `present` or `absent`. A disabled entry is left out, not sent as
