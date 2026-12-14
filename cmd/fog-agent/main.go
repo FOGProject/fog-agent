@@ -19,6 +19,7 @@ import (
 	"path/filepath"
 	"runtime"
 	"slices"
+	"strconv"
 	"strings"
 	"time"
 
@@ -1496,6 +1497,21 @@ func runSoftware(ctx context.Context, st *enroll.State, client *enroll.Client, r
 		if w, ok := b.(*software.Winget); ok {
 			w.ManifestDir = filepath.Join(st.Dir, software.WingetManifestDir)
 		}
+		// A snapin entry fetches its snapin over the agent's session, runs
+		// it under the state directory, and reads the revisions it applied
+		// (design 0020).
+		if sb, ok := b.(*software.SnapinBackend); ok {
+			sb.Fetch = func(ctx context.Context, snapinID int, w io.Writer) error {
+				return client.Payload(ctx, "software", snapinID, w)
+			}
+			sb.WorkDir = filepath.Join(st.Dir, softwareSnapinDir)
+			// One map for both: the backend reads what recordRevision
+			// writes, so it must exist before it is shared.
+			if st.Config.SoftwareRevisions == nil {
+				st.Config.SoftwareRevisions = map[string]int{}
+			}
+			sb.Revisions = st.Config.SoftwareRevisions
+		}
 		if ok, _ := b.Available(); !ok {
 			missing = append(missing, name)
 		}
@@ -1539,6 +1555,7 @@ func runSoftware(ctx context.Context, st *enroll.State, client *enroll.Client, r
 			ok = false
 			continue
 		}
+		recordRevision(&st.Config, r, outcome)
 		out.say(fmt.Sprintf("software %q: %s, exit %d, outcome %s, installed %q (%s)", r.Entry.Package, r.Status, r.ExitCode, outcome, r.InstalledVersion, firstLine(r.Details)))
 		if outcome == enroll.OutcomeReboot {
 			// Not forced: an installer that wants a reboot to finish can
@@ -1548,6 +1565,7 @@ func runSoftware(ctx context.Context, st *enroll.State, client *enroll.Client, r
 			})
 		}
 	}
+	pruneRevisions(&st.Config, policy.Entries)
 	st.Config.SoftwareChecked = time.Now()
 	// A backend that was not installed is reported once, and the binary is
 	// then looked for every poll: installing it is the admin's next move,
@@ -1558,6 +1576,55 @@ func runSoftware(ctx context.Context, st *enroll.State, client *enroll.Client, r
 	// retries at the drift check.
 	st.Config.SoftwareMissing = missing
 	return ok, snapinHolders
+}
+
+// softwareSnapinDir is the folder under the state directory where snapin
+// software entries run and keep their detection scripts. Only SYSTEM and
+// Administrators can write the state directory.
+const softwareSnapinDir = "software-snapins"
+
+// recordRevision keeps the snapin revision a snapin entry applied, from the
+// server's outcome for its report (design 0020). An install, upgrade or
+// converged report that the server read as success or reboot records the
+// entry's revision; converged with no record is the adoption of a package
+// that was already there. A removal that succeeded deletes the record.
+// Anything else leaves it, so a failed run is tried again.
+func recordRevision(cfg *enroll.Config, r software.Report, outcome string) {
+	if r.Entry.Backend != software.BackendSnapin || r.Entry.Snapin == nil {
+		return
+	}
+	id := strconv.Itoa(r.Entry.ID)
+	switch r.Status {
+	case software.StatusInstalled, software.StatusUpgraded, software.StatusConverged:
+		if outcome != enroll.OutcomeSuccess && outcome != enroll.OutcomeReboot {
+			return
+		}
+		if cfg.SoftwareRevisions == nil {
+			cfg.SoftwareRevisions = map[string]int{}
+		}
+		cfg.SoftwareRevisions[id] = r.Entry.Snapin.Revision
+	case software.StatusRemoved:
+		if outcome == enroll.OutcomeSuccess {
+			delete(cfg.SoftwareRevisions, id)
+		}
+	}
+}
+
+// pruneRevisions drops the record of every id that is not a snapin entry in
+// the current set: a deleted entry, or one moved to another backend. The
+// caller's SaveConfig persists the change.
+func pruneRevisions(cfg *enroll.Config, entries []software.Entry) {
+	current := map[string]bool{}
+	for _, e := range entries {
+		if e.Backend == software.BackendSnapin {
+			current[strconv.Itoa(e.ID)] = true
+		}
+	}
+	for id := range cfg.SoftwareRevisions {
+		if !current[id] {
+			delete(cfg.SoftwareRevisions, id)
+		}
+	}
 }
 
 // runPrinters converges the assigned print queues and reports every one of

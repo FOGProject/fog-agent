@@ -2,7 +2,8 @@
 // of packages the host is converged toward through a package manager,
 // with detection done by the manager's own installed list. Chocolatey is
 // the first Backend, then flatpak, snap and winget; the convergence logic
-// knows nothing about any of them.
+// knows nothing about any of them. The snapin backend (design 0020) has no
+// installed list: each entry carries its own detection rule (Detector).
 package software
 
 import (
@@ -36,6 +37,10 @@ type Entry struct {
 	// caches (fogproject#2236). An older server omits it, and the entry
 	// installs from its source as before.
 	Cache *Cache `json:"cache,omitempty"`
+	// Snapin is set only on a snapin entry (design 0020): its detection
+	// rule, its revision and the snapins that install and remove it. An
+	// older server omits it.
+	Snapin *SnapinSpec `json:"snapin,omitempty"`
 }
 
 // Cache is the FOG server's cached copy of a winget entry. A non-empty
@@ -211,6 +216,9 @@ type Report struct {
 	Details          string
 	// before is the version installed when the run started.
 	before string
+	// reapply marks an Upgrade that Reapplier asked for: a revision re-run,
+	// reported as upgraded even when the version did not move.
+	reapply bool
 }
 
 // Converge runs the set in order against one backend and returns a report
@@ -226,17 +234,40 @@ func Converge(ctx context.Context, b Backend, entries []Entry, retained ...Entry
 		}
 		return reports
 	}
-	installed, err := b.Installed(ctx)
-	if err != nil {
-		for _, e := range entries {
-			reports = append(reports, Report{Entry: e, Status: StatusCannotRun, Details: "installed list: " + err.Error()})
+	// refused[i] is why entries[i] cannot run, found before any action.
+	// checked is the entries the installed map covers.
+	refused := make([]string, len(entries))
+	var installed map[string]string
+	checked := entries
+	if d, ok := b.(Detector); ok {
+		installed, checked = detectEntries(ctx, b, d, entries, refused)
+	} else {
+		var err error
+		if installed, err = b.Installed(ctx); err != nil {
+			for _, e := range entries {
+				reports = append(reports, Report{Entry: e, Status: StatusCannotRun, Details: "installed list: " + err.Error()})
+			}
+			return reports
 		}
-		return reports
 	}
 	acted := false
-	for _, e := range entries {
+	for i, e := range entries {
+		if refused[i] != "" {
+			reports = append(reports, Report{Entry: e, Status: StatusCannotRun, Details: refused[i]})
+			continue
+		}
+		key := strings.ToLower(e.Package)
 		action, why := Decide(e, installed)
-		r := Report{Entry: e, Action: action, Status: StatusConverged, Details: why, before: installed[strings.ToLower(e.Package)]}
+		reapply := false
+		if have, present := installed[key]; action == None && e.State == StatePresent && present {
+			// The package is there as asked, but the backend can still
+			// want it run again: a snapin whose revision moved.
+			if ra, ok := b.(Reapplier); ok && ra.Reapply(e) {
+				action, reapply = Upgrade, true
+				why = fmt.Sprintf("%s %s is installed; its revision moved, so it runs again", e.Package, have)
+			}
+		}
+		r := Report{Entry: e, Action: action, Status: StatusConverged, Details: why, before: installed[key], reapply: reapply}
 		switch action {
 		case Install:
 			r.Status, r.ExitCode, r.Details = fill(StatusInstalled, b.Install(ctx, e))
@@ -255,8 +286,8 @@ func Converge(ctx context.Context, b Backend, entries []Entry, retained ...Entry
 		// has now is the report's point.
 		// Wait only on a list that read: an old list still holds every
 		// package the pass removed.
-		if after, err := b.Installed(ctx); err == nil {
-			installed = waitForRemovals(ctx, b, reports, after)
+		if after, err := readInstalled(ctx, b, checked, installed); err == nil {
+			installed = waitForRemovals(ctx, b, checked, reports, after)
 		}
 	}
 	for i := range reports {
@@ -264,13 +295,103 @@ func Converge(ctx context.Context, b Backend, entries []Entry, retained ...Entry
 		r.InstalledVersion = installed[strings.ToLower(r.Entry.Package)]
 		// An upgrade that found nothing newer changed nothing: report
 		// it as converged, the truth, not as an upgrade. The exit code
-		// still travels so a non-zero one is classified as usual.
-		if r.Action == Upgrade && r.Status == StatusUpgraded && r.ExitCode == 0 && r.InstalledVersion == r.before {
+		// still travels so a non-zero one is classified as usual. A
+		// revision re-run is an upgrade whatever the version says.
+		if r.Action == Upgrade && !r.reapply && r.Status == StatusUpgraded && r.ExitCode == 0 && r.InstalledVersion == r.before {
 			r.Status = StatusConverged
 			r.Details = fmt.Sprintf("%s %s is the latest available\n%s", r.Entry.Package, r.before, r.Details)
 		}
 	}
 	return reports
+}
+
+// Detector is the optional half of a Backend with no installed list, whose
+// entries each say how to find their own package (design 0020). Converge
+// and waitForRemovals call Detect per entry in place of Installed.
+type Detector interface {
+	// Detect says whether e's package is on this host, and its version
+	// ("" when the rule has none). An error means the state is unknown.
+	Detect(ctx context.Context, e Entry) (present bool, version string, err error)
+}
+
+// Reapplier is the optional half of a Backend that can ask for a present,
+// converged entry to run again. Converge asks it only for an entry whose
+// State is present, whose package is installed, and for which Decide chose
+// no action. True turns the action into Upgrade.
+type Reapplier interface {
+	Reapply(e Entry) bool
+}
+
+// wirer is a backend whose fields the caller must fill before it can run
+// (SnapinBackend).
+type wirer interface{ Wired() bool }
+
+// detectEntries builds the installed map for a Detector backend, keyed as
+// Decide expects. The snapin backend is the only Detector, so the refusal
+// texts name it.
+//
+// Each entry passes these checks in order, and the first
+// that fails is written to refused and skips the rest: a duplicate package,
+// version latest, a backend that is not wired, then Detect. It returns the
+// map and the entries Detect read.
+func detectEntries(ctx context.Context, b Backend, d Detector, entries []Entry, refused []string) (map[string]string, []Entry) {
+	installed := map[string]string{}
+	var checked []Entry
+	seen := map[string]bool{}
+	w, wirable := b.(wirer)
+	for i, e := range entries {
+		key := strings.ToLower(e.Package)
+		switch {
+		case seen[key]:
+			// Both entries would share one key in the map. The server
+			// refuses a duplicate; this covers old or hand-edited rows.
+			refused[i] = "duplicate package id " + e.Package
+		case e.Version == VersionLatest:
+			refused[i] = msgSnapinLatest
+		case wirable && !w.Wired():
+			refused[i] = msgSnapinNotWired
+		}
+		seen[key] = true
+		if refused[i] != "" {
+			continue
+		}
+		present, version, err := d.Detect(ctx, e)
+		if err != nil {
+			refused[i] = err.Error()
+			continue
+		}
+		checked = append(checked, e)
+		if present {
+			installed[key] = version
+		}
+	}
+	return installed, checked
+}
+
+// readInstalled is the installed list after actions ran: the backend's own
+// list, or for a Detector each entry's Detect. A Detect that fails now keeps
+// the entry's value from prev, so an uninstall is never believed on an
+// error: the package stays listed until a read says it is gone.
+func readInstalled(ctx context.Context, b Backend, entries []Entry, prev map[string]string) (map[string]string, error) {
+	d, ok := b.(Detector)
+	if !ok {
+		return b.Installed(ctx)
+	}
+	out := map[string]string{}
+	for _, e := range entries {
+		key := strings.ToLower(e.Package)
+		present, version, err := d.Detect(ctx, e)
+		if err != nil {
+			if v, there := prev[key]; there {
+				out[key] = v
+			}
+			continue
+		}
+		if present {
+			out[key] = version
+		}
+	}
+	return out, nil
 }
 
 // removalPoll is how often waitForRemovals reads the installed list again.
@@ -290,8 +411,10 @@ const MaxRemovalWait = 300
 // passes. The limit is the entry's timeout, at most MaxRemovalWait seconds,
 // counted from the end of the pass's actions. A package still listed is a
 // timeout, which the server counts as a failure. A cancelled context ends
-// the wait the same way. It returns the last list read.
-func waitForRemovals(ctx context.Context, b Backend, reports []Report, installed map[string]string) map[string]string {
+// the wait the same way. It returns the last list read. entries are what
+// readInstalled reads for a Detector backend: a snapin uninstall that exits 0
+// while its rule still detects the package times out the same way.
+func waitForRemovals(ctx context.Context, b Backend, entries []Entry, reports []Report, installed map[string]string) map[string]string {
 	start := time.Now()
 	var waiting []*Report
 	for i := range reports {
@@ -331,7 +454,7 @@ func waitForRemovals(ctx context.Context, b Backend, reports []Report, installed
 		case <-time.After(removalPoll):
 		}
 		if ctx.Err() == nil {
-			if after, err := b.Installed(ctx); err == nil {
+			if after, err := readInstalled(ctx, b, entries, installed); err == nil {
 				installed = after
 			}
 		}
@@ -437,7 +560,9 @@ func Unwanted(manage string, entries []Entry, installed map[string]string, keep 
 // the protected set is known: any doubt removes nothing. Doubt includes a
 // Converge report of cannot_run for the backend (reports), and an assigned
 // present entry that is still not installed after the pass: a failed install
-// can leave dependencies behind that must not be mistaken for strays. Each
+// can leave dependencies behind that must not be mistaken for strays. A
+// Detector backend skips that second check: its installed list is empty,
+// so the check says nothing, and its Keeper decides. Each
 // removal is logged through logf and is not reported to the server, which
 // has no row for a package it never assigned.
 //
@@ -462,8 +587,11 @@ func ConvergeExclusive(ctx context.Context, name string, b Backend, entries []En
 		logf(fmt.Sprintf("software %s: exclusive removal skipped, installed list: %s", name, err))
 		return nil
 	}
+	// A Detector backend has no installed list, so its empty one says
+	// nothing about the assigned entries. Keep decides for it.
+	_, detects := b.(Detector)
 	for _, e := range entries {
-		if e.State == StateAbsent {
+		if e.State == StateAbsent || detects {
 			continue
 		}
 		if _, there := installed[strings.ToLower(e.Package)]; !there {
@@ -556,6 +684,10 @@ func BackendFor(name string) Backend {
 		return &Snap{}
 	case "winget":
 		return &Winget{}
+	case BackendSnapin:
+		// Not in BackendNames: it has no installed list for a backend-less
+		// exclusive pass. runSoftware fills its fields.
+		return &SnapinBackend{}
 	}
 	return nil
 }

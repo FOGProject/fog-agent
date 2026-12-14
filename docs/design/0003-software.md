@@ -413,7 +413,9 @@ older server) is the behavior above, with no removal.
 - FOG as a package source (host `.nupkg` files and serve a NuGet v2 feed
   from the storage node), which also gives an offline path.
 - flatpak and snap shipped in [0018](0018-software-linux-backends.md), and
-  winget shipped in section 5. The rest remain follow-ons behind the same
+  winget shipped in section 5. A FOG snapin as the payload, with a detection
+  rule per entry in place of an installed list, shipped in
+  [0020](0020-software-snapin-backend.md). The rest remain follow-ons behind the same
   interface: apt/dnf/zypper for Linux, brew for macOS.
 - Migrate the two Chocolatey snapin templates: they keep working, and the
   docs page gains a "prefer Software for this" pointer once this ships.

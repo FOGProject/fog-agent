@@ -86,6 +86,12 @@ type Config struct {
 	// last run. The agent stats them every poll, so installing one
 	// converges the host at once.
 	SoftwareMissing []string `json:"software_missing,omitempty"`
+	// SoftwareRevisions is the snapin revision each snapin software entry
+	// last applied, keyed by the entry id in decimal (design 0020). A
+	// higher revision from the server runs the install snapin again. It
+	// lives here, not on the server: a status write there must not move
+	// the desired-state revision (design 0003).
+	SoftwareRevisions map[string]int `json:"software_revisions,omitempty"`
 	// PrintersManaged is set when the last reconcile saw a printers mode
 	// other than off, and PrintersChecked is when the set was last
 	// converged. Together they are the printers drift check: a user who
