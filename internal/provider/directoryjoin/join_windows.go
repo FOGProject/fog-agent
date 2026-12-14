@@ -207,10 +207,11 @@ func renameError(status uint32) string {
 }
 
 // JoinForPlan preserves the established Workgroup Join flags/reuse policy.
-// Only a server-claimed concrete Deploy operation can enter this wrapper.
+// Only a server-claimed join plan can enter this wrapper: a Deploy's task, or
+// task 0 for a workgroup join with no Deploy.
 func JoinForPlan(ctx context.Context, p Policy, plan RejoinPlan) (uint32, error) {
 	if plan.Version != 2 || plan.Operation != "join" || plan.Validate(plan.HostID) != nil {
-		return 0, errors.New("invalid task join plan")
+		return 0, errors.New("invalid workgroup join plan")
 	}
 	var code uint32
 	err := withDirectoryMutation(func() error {
