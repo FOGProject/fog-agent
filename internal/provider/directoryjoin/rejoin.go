@@ -51,6 +51,20 @@ var rejoinName = regexp.MustCompile(`(?i)^[a-z0-9](?:[a-z0-9-]{0,13}[a-z0-9])?$`
 var fogHostname = regexp.MustCompile(`^[a-zA-Z0-9_!@#$%^()\-'{}.~]{1,15}$`)
 var rejoinID = regexp.MustCompile(`^[a-f0-9]{32}$`)
 
+// FailureText names a nonzero status the plan's native call returned; ou is
+// the policy OU. Only a call that sends an OU gets JoinError's OU reading of
+// status 2: a join or a rebind that creates the computer object
+// (rejoin_windows.go passes the OU only for Mode "create"), and only when
+// the OU is set. A rename and a rebind of an existing object send none, so
+// they keep the system text. Known gap: a join's reuse retry after
+// NERR_UserExists sends no OU either, and the status alone cannot show it.
+func (p RejoinPlan) FailureText(status uint32, ou string) string {
+	if ou != "" && (p.Operation == "join" || (p.Operation == "rebind" && p.Mode == "create")) {
+		return JoinError(status)
+	}
+	return NativeError(status)
+}
+
 func (p RejoinPlan) Validate(hostID int) error {
 	if p.Version != 2 {
 		return errors.New("unsupported directory rejoin plan version; check that the FOG server and the FOG Agent are both current")
