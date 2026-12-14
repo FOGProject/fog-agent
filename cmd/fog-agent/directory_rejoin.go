@@ -89,8 +89,8 @@ var blockedReasonHints = map[string]string{
 	"directory_domain_mismatch":        "this PC is joined to a different domain than the host's AD Domain setting; check the AD Domain field in FOG or the domain in the image",
 	"directory_secure_channel_unknown": "Test-ComputerSecureChannel gave no answer; a domain-joined image whose computer account does not exist causes this; check the image is not domain-joined, or create the account",
 	"directory_observation_unknown":    "the server could not trust this PC's directory observation; update the FOG server for the exact cause",
-	"directory_local_operation_requires_review": "this PC keeps a record of an earlier join, rejoin or rename that the server no longer tracks; " +
-		"on the host's Active Directory tab in FOG use \"Clear directory operation review\" for a failed one, or deploy the host again",
+	"directory_local_operation_requires_review": "this PC keeps a record of an earlier directory operation that the server no longer tracks; " +
+		"for a failed one, use \"Clear directory operation review\" on the host's Active Directory tab, or deploy the host again",
 }
 
 // blockedReasonHint returns what to check for a blocked reason, or "" when
@@ -262,7 +262,7 @@ func attachDirectoryContext(st *enroll.State, r *enroll.PollRequest) {
 		return
 	}
 	live := readIdentity()
-	r.Features = []string{enroll.DirectoryJoinTargetFeature, enroll.DirectoryTaskOperationsFeature}
+	r.Features = []string{enroll.DirectoryJoinTargetFeature, enroll.DirectoryTaskOperationsFeature, enroll.DirectoryClearedFailureFeature}
 	r.DirectoryObservation = st.DirectoryObservation
 	r.Identity = &live
 	r.DirectoryAttempt = localDirectoryAttempt(st.Dir)

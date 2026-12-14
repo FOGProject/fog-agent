@@ -1129,9 +1129,13 @@ directory result contract. Native failure or unknown outcome never silently
 falls back to Repair, unjoin or an old-account rename.
 
 A local `failed` marker (the native call returned an error code) stays until
-an operator clears that attempt with "Clear directory operation review". The
-server then stops blocking the agent's poll, and the next `ready` plan carries
-`cleared_attempt`, the cleared attempt ID. The agent archives its `failed`
+an operator clears that attempt with "Clear directory operation review". A poll from an agent that reads the clear declares the
+feature `directory-cleared-failure-v1`. For that poll only, the server stops
+blocking, and the next `ready` plan carries `cleared_attempt`, the cleared
+attempt ID. An older agent does not declare the feature and keeps the
+`directory_local_operation_requires_review` answer. A failed attempt that the
+server dropped by itself after a newer Deploy (`cleared_by` FOG) is no
+operator's clear and never counts. The agent archives its `failed`
 marker byte-for-byte only when `cleared_attempt` names that marker's attempt,
 for the same host and key, and then runs the plan. The new marker never stores
 `cleared_attempt`. Retry authorization alone never retires a `failed` marker

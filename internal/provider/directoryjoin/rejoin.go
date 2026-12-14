@@ -72,7 +72,7 @@ func (p RejoinPlan) Validate(hostID int) error {
 		// Task 0 is a workgroup join with no Deploy behind it: the server
 		// plans one since FOG dev-branch 94df7c4b00 (forum 18363).
 		if p.Mode != "join" || p.Target != nil {
-			return errors.New("invalid task join plan")
+			return errors.New("invalid workgroup join plan")
 		}
 	case "rebind":
 		if p.Mode != "existing" && p.Mode != "create" {

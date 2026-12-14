@@ -129,7 +129,7 @@ func testWorkgroupJoinVerifies(t *testing.T, taskID int) {
 		ExpectedCurrent: "B", ExpectedPending: "B",
 	}
 	if err := plan.Validate(plan.HostID); err != nil {
-		t.Fatalf("invalid task join fixture: %v", err)
+		t.Fatalf("invalid workgroup join fixture: %v", err)
 	}
 	st, err := enroll.Load(t.TempDir())
 	if err != nil {
