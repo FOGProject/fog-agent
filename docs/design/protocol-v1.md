@@ -1109,7 +1109,9 @@ target rebind. No source AD GUID/SID is required or stored.
 
 Plans use `version: 2`, an attempt ID, Host ID, configuration revision,
 expected names, domain/DC, `task_id` (zero for non-Deploy operations), and operation
-`rename`, `rebind`, or task-bound Workgroup `join`. Existing targets
+`rename`, `rebind`, or Workgroup `join`. A Workgroup `join` has the Deploy's
+`task_id`, or zero for a workgroup PC that the server joins with no Deploy
+(forum 18363: agents before 0.1.45 refused a zero). Existing targets
 are bound to confirmed GUID/SID; successful absence and account-creation
 permission are required for create. Creation defaults ON; explicit OFF is
 preserved. LDAP errors never mean account absence.
@@ -1120,10 +1122,24 @@ marker before claiming, then persists `may_have_run` before native dispatch.
 Task eligibility is rechecked and its high-water consumed with the claim.
 Existing rebind uses `0x421`; create uses `0x20423`. Task-bound Workgroup Join
 uses the established Windows Join/reuse implementation through the same
-claim and marker, preventing a second Rebind for that Deploy. Join without a
-Deploy retains the ordinary provider and cooldown. Results echo `task_id` on the existing
+claim and marker, preventing a second Rebind for that Deploy. A workgroup
+join without a Deploy uses the same claim and marker with `task_id` zero.
+Results echo `task_id` on the existing
 directory result contract. Native failure or unknown outcome never silently
 falls back to Repair, unjoin or an old-account rename.
+
+A local `failed` marker (the native call returned an error code) stays until
+an operator clears that attempt with "Clear directory operation review". A poll from an agent that reads the clear declares the
+feature `directory-cleared-failure-v1`. For that poll only, the server stops
+blocking, and the next `ready` plan carries `cleared_attempt`, the cleared
+attempt ID. An older agent does not declare the feature and keeps the
+`directory_local_operation_requires_review` answer. A failed attempt that the
+server dropped by itself after a newer Deploy (`cleared_by` FOG) is no
+operator's clear and never counts. The agent archives its `failed`
+marker byte-for-byte only when `cleared_attempt` names that marker's attempt,
+for the same host and key, and then runs the plan. The new marker never stores
+`cleared_attempt`. Retry authorization alone never retires a `failed` marker
+(forum 18363).
 
 The existing reboot coordinator performs the required restart once. The agent
 then verifies name/domain/boot/health; the server rechecks the target object

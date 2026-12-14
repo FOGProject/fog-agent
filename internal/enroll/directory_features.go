@@ -22,6 +22,11 @@ import (
 const DirectoryJoinTargetFeature = "directory-join-target-v1"
 const DirectoryTaskOperationsFeature = "directory-task-operations-v1"
 
+// DirectoryClearedFailureFeature tells the server this agent reads a plan's
+// cleared_attempt (forum 18363). Only the poll declares it: a server without
+// it ignores the token and keeps answering blocked.
+const DirectoryClearedFailureFeature = "directory-cleared-failure-v1"
+
 // The two errors differ on purpose. Unavailable means the server could not be
 // asked now (offline, 5xx, rate limit), so the caller asks again later.
 // Unsupported means the server answered and does not offer the features, so

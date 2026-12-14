@@ -2,7 +2,9 @@ package directoryjoin
 
 import (
 	"crypto/sha256"
+	"encoding/hex"
 	"os"
+	"path/filepath"
 	"strings"
 	"sync"
 	"testing"
@@ -72,6 +74,82 @@ func TestValidateReservedRetryRejectsInvalidBindingsAndPlans(t *testing.T) {
 				t.Fatal("invalid retry binding or plan was accepted")
 			}
 		})
+	}
+}
+
+func clearedFailureFixture() (*Attempt, RejoinPlan, int, string) {
+	a, next, hostID, fp := reservedRetryFixture()
+	a.Phase = "failed"
+	code := uint32(0xaac)
+	a.NativeStatus = &code
+	next.RetryAuthorized = false
+	next.ClearedAttempt = a.Plan.AttemptID
+	return a, next, hostID, fp
+}
+
+func TestValidateClearedFailureAcceptsOnlyTheClearedAttempt(t *testing.T) {
+	a, next, hostID, fp := clearedFailureFixture()
+	if err := ValidateClearedFailure(a, next, hostID, fp); err != nil {
+		t.Fatalf("operator-cleared failure rejected: %v", err)
+	}
+	cases := map[string]func(*Attempt, *RejoinPlan, *int, *string){
+		"no clear":          func(_ *Attempt, p *RejoinPlan, _ *int, _ *string) { p.ClearedAttempt = "" },
+		"another attempt":   func(_ *Attempt, p *RejoinPlan, _ *int, _ *string) { p.ClearedAttempt = strings.Repeat("9", 32) },
+		"not failed":        func(a *Attempt, _ *RejoinPlan, _ *int, _ *string) { a.Phase = "unknown" },
+		"no native status":  func(a *Attempt, _ *RejoinPlan, _ *int, _ *string) { a.NativeStatus = nil },
+		"native success":    func(a *Attempt, _ *RejoinPlan, _ *int, _ *string) { ok := uint32(0); a.NativeStatus = &ok },
+		"reboot requested":  func(a *Attempt, _ *RejoinPlan, _ *int, _ *string) { a.RebootRequested = true },
+		"wrong host":        func(_ *Attempt, _ *RejoinPlan, hostID *int, _ *string) { *hostID++ },
+		"wrong fingerprint": func(_ *Attempt, _ *RejoinPlan, _ *int, fp *string) { *fp = strings.Repeat("9", 64) },
+		"same attempt":      func(a *Attempt, p *RejoinPlan, _ *int, _ *string) { p.AttemptID = a.Plan.AttemptID },
+		"new plan not ready": func(_ *Attempt, p *RejoinPlan, _ *int, _ *string) {
+			p.Phase = "planned"
+		},
+	}
+	for name, mutate := range cases {
+		t.Run(name, func(t *testing.T) {
+			a, next, hostID, fp := clearedFailureFixture()
+			mutate(a, &next, &hostID, &fp)
+			if err := ValidateClearedFailure(a, next, hostID, fp); err == nil {
+				t.Fatal("failed marker accepted without a matching operator clear")
+			}
+		})
+	}
+}
+
+func TestArchiveClearedFailureKeepsBytesUnderDigestName(t *testing.T) {
+	dir := t.TempDir()
+	a, next, hostID, fp := clearedFailureFixture()
+	if err := ReserveAttempt(dir, a); err != nil {
+		t.Fatal(err)
+	}
+	before := markerHash(t, dir)
+	if err := ArchiveClearedFailure(dir, a, next, hostID, fp); err != nil {
+		t.Fatalf("archive: %v", err)
+	}
+	if _, err := os.Stat(AttemptPath(dir)); !os.IsNotExist(err) {
+		t.Fatalf("active marker still present: %v", err)
+	}
+	b, err := os.ReadFile(filepath.Join(dir, "directory-rejoin-failed-"+hex.EncodeToString(before[:])+".json"))
+	if err != nil || sha256.Sum256(b) != before {
+		t.Fatalf("history file missing or changed: %v", err)
+	}
+}
+
+func TestArchiveClearedFailureRefusesChangedSnapshot(t *testing.T) {
+	dir := t.TempDir()
+	a, next, hostID, fp := clearedFailureFixture()
+	if err := ReserveAttempt(dir, a); err != nil {
+		t.Fatal(err)
+	}
+	before := markerHash(t, dir)
+	stale := *a
+	stale.BeforeBoot.Marker = "other"
+	if err := ArchiveClearedFailure(dir, &stale, next, hostID, fp); err == nil {
+		t.Fatal("archive accepted a snapshot that no longer matches the marker")
+	}
+	if markerHash(t, dir) != before {
+		t.Fatal("marker changed after a refused archive")
 	}
 }
 

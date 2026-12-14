@@ -89,6 +89,8 @@ var blockedReasonHints = map[string]string{
 	"directory_domain_mismatch":        "this PC is joined to a different domain than the host's AD Domain setting; check the AD Domain field in FOG or the domain in the image",
 	"directory_secure_channel_unknown": "Test-ComputerSecureChannel gave no answer; a domain-joined image whose computer account does not exist causes this; check the image is not domain-joined, or create the account",
 	"directory_observation_unknown":    "the server could not trust this PC's directory observation; update the FOG server for the exact cause",
+	"directory_local_operation_requires_review": "this PC keeps a record of an earlier directory operation that the server no longer tracks; " +
+		"for a failed one, use \"Clear directory operation review\" on the host's Active Directory tab, or deploy the host again",
 }
 
 // blockedReasonHint returns what to check for a blocked reason, or "" when
@@ -260,7 +262,7 @@ func attachDirectoryContext(st *enroll.State, r *enroll.PollRequest) {
 		return
 	}
 	live := readIdentity()
-	r.Features = []string{enroll.DirectoryJoinTargetFeature, enroll.DirectoryTaskOperationsFeature}
+	r.Features = []string{enroll.DirectoryJoinTargetFeature, enroll.DirectoryTaskOperationsFeature, enroll.DirectoryClearedFailureFeature}
 	r.DirectoryObservation = st.DirectoryObservation
 	r.Identity = &live
 	r.DirectoryAttempt = localDirectoryAttempt(st.Dir)
@@ -345,6 +347,15 @@ func processRejoin(ctx context.Context, st *enroll.State, c *enroll.Client, p *d
 		}
 		if a.Phase == "verified" {
 			err = directoryjoin.ArchiveVerifiedAttempt(st.Dir, a)
+		} else if a.Phase == "failed" {
+			// A failed attempt an operator cleared on the server is kept as
+			// history, and the new plan runs (forum 18363).
+			if err = directoryjoin.ValidateClearedFailure(a, *p, st.Config.HostID, fp); err != nil {
+				return err
+			}
+			if err = directoryjoin.ArchiveClearedFailure(st.Dir, a, *p, st.Config.HostID, fp); err == nil {
+				out.say("directory rejoin: an operator cleared the failed attempt " + a.Plan.AttemptID + "; kept it as history and starting the new plan")
+			}
 		} else {
 			if err = directoryjoin.ValidateReservedRetry(a, *p, st.Config.HostID, fp); err != nil {
 				return err
@@ -381,6 +392,9 @@ func processRejoin(ctx context.Context, st *enroll.State, c *enroll.Client, p *d
 			}
 		}
 		a = &directoryjoin.Attempt{Version: 2, Fingerprint: fp, Plan: *p, Phase: "reserved", BeforeBoot: o.Boot}
+		// The clear belongs to the poll answer, not to the new attempt. An
+		// older agent could not read a marker that stored it.
+		a.Plan.ClearedAttempt = ""
 		if err = directoryjoin.ReserveAttempt(st.Dir, a); err != nil {
 			return err
 		}

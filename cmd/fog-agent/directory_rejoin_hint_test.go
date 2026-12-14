@@ -10,6 +10,7 @@ func TestBlockedReasonHint(t *testing.T) {
 		"directory_domain_mismatch",
 		"directory_secure_channel_unknown",
 		"directory_observation_unknown",
+		"directory_local_operation_requires_review",
 	} {
 		if blockedReasonHint(reason) == "" {
 			t.Errorf("blockedReasonHint(%q) is empty", reason)
