@@ -110,6 +110,10 @@ func joinWindowsLocked(ctx context.Context, p Policy) Result {
 		}
 	}
 
+	// sentOU records whether the call that set status sent an OU: the
+	// reuse retry sends none, and neither does an empty OU, so only then
+	// may JoinError blame the OU for status 2.
+	sentOU := false
 	status := joinOrReuse(func(create bool) uint32 {
 		options, accountOU := uintptr(netsetupJoinDomain|netsetupJoinWithNewName), ou
 		if create {
@@ -120,6 +124,7 @@ func joinWindowsLocked(ctx context.Context, p Policy) Result {
 			// placement half moves it if the OU differs.
 			accountOU = nil
 		}
+		sentOU = accountOU != nil
 		r, _, _ := procNetJoinDomain.Call(
 			0, // lpServer: nil, let Windows locate a domain controller
 			uintptr(unsafe.Pointer(domain)),
@@ -131,7 +136,11 @@ func joinWindowsLocked(ctx context.Context, p Policy) Result {
 		return uint32(r)
 	})
 	if status != 0 {
-		return Result{Status: StatusFailed, Error: JoinError(status), NativeStatus: status}
+		describe := NativeError
+		if sentOU {
+			describe = JoinError
+		}
+		return Result{Status: StatusFailed, Error: describe(status), NativeStatus: status}
 	}
 	// Windows always needs one: the machine is not actually operating as a
 	// domain member until it restarts.

@@ -38,18 +38,22 @@ func TestNativeError(t *testing.T) {
 	}
 	// The rejoin log line reads the plan: the OU reading only where the
 	// native call sent an OU.
+	const someOU = "OU=Labs,DC=example,DC=com"
 	for _, tc := range []struct {
-		op, mode string
-		ou       bool
+		op, mode, ou string
+		want         bool
 	}{
-		{"join", "join", true},
-		{"rebind", "create", true},
-		{"rebind", "existing", false},
-		{"rename", "rename", false},
+		{"join", "join", someOU, true},
+		{"rebind", "create", someOU, true},
+		{"rebind", "existing", someOU, false},
+		{"rename", "rename", someOU, false},
+		// No OU sent: the advice "leave the OU empty" would be wrong.
+		{"join", "join", "", false},
+		{"rebind", "create", "", false},
 	} {
-		got := RejoinPlan{Operation: tc.op, Mode: tc.mode}.FailureText(2)
-		if named := strings.Contains(got, "Active Directory tab"); named != tc.ou {
-			t.Errorf("%s/%s FailureText(2) = %q, OU reading %v, want %v", tc.op, tc.mode, got, named, tc.ou)
+		got := RejoinPlan{Operation: tc.op, Mode: tc.mode}.FailureText(2, tc.ou)
+		if named := strings.Contains(got, "Active Directory tab"); named != tc.want {
+			t.Errorf("%s/%s ou=%q FailureText(2) = %q, OU reading %v, want %v", tc.op, tc.mode, tc.ou, got, named, tc.want)
 		}
 	}
 	// A domain admin join account turns AD's reuse check off for every

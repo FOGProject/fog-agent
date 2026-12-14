@@ -447,7 +447,7 @@ func processRejoin(ctx context.Context, st *enroll.State, c *enroll.Client, p *d
 		a.NativeStatus = &code
 		if code != 0 {
 			a.Phase = "failed"
-			out.say(fmt.Sprintf("directory rejoin: failed: %s (native 0x%08x)", p.FailureText(code), code))
+			out.say(fmt.Sprintf("directory rejoin: failed: %s (native 0x%08x)", p.FailureText(code, policy.OU), code))
 			if err = directoryjoin.SaveAttempt(st.Dir, a); err != nil {
 				return err
 			}
