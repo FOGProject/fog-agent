@@ -16,6 +16,8 @@ func TestNativeError(t *testing.T) {
 		{2691, "NERR_SetupAlreadyJoined"},
 		{nerrUserExists, "NERR_UserExists"},
 		{1326, "ERROR_LOGON_FAILURE"},
+		// The system text for 2 names a file; the message must name the OU.
+		{2, "Active Directory tab"},
 		// Not in the table: falls back to the system text.
 		{0x7fffffff, syscall.Errno(0x7fffffff).Error()},
 	} {

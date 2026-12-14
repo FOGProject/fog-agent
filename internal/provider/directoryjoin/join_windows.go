@@ -202,6 +202,9 @@ func renameError(status uint32) string {
 	switch status {
 	case 5:
 		return "access denied; the AD account may not rename computer objects in this OU (ERROR_ACCESS_DENIED)"
+	case 2:
+		// A rename passes no OU, so NativeError's OU advice would mislead.
+		return syscall.Errno(status).Error()
 	}
 	return NativeError(status)
 }

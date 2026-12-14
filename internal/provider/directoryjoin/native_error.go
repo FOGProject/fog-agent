@@ -23,6 +23,13 @@ func NativeError(status uint32) string {
 		return "the join credential was rejected (ERROR_LOGON_FAILURE)"
 	case 1355:
 		return "the domain does not exist or could not be contacted (ERROR_NO_SUCH_DOMAIN)"
+	case 2:
+		// LDAP "no such object" reaches NetJoinDomain as ERROR_FILE_NOT_FOUND,
+		// and the system text ("cannot find the file specified") names no
+		// file an admin could look for. The usual cause is an OU that does
+		// not exist, is not a full distinguished name, or whose DC= parts
+		// name a different domain from the one being joined.
+		return "the OU was not found in the domain being joined (ERROR_FILE_NOT_FOUND); check the OU and the domain name on the host's Active Directory tab in FOG: the OU must exist and its DC= parts must spell the domain name, or leave the OU empty for the default Computers container"
 	case 8557:
 		return "the OU does not exist or the account may not create objects in it (ERROR_DS_NO_SUCH_OBJECT)"
 	case 5:
