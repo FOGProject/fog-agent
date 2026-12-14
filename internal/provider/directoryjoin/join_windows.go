@@ -131,7 +131,7 @@ func joinWindowsLocked(ctx context.Context, p Policy) Result {
 		return uint32(r)
 	})
 	if status != 0 {
-		return Result{Status: StatusFailed, Error: NativeError(status), NativeStatus: status}
+		return Result{Status: StatusFailed, Error: JoinError(status), NativeStatus: status}
 	}
 	// Windows always needs one: the machine is not actually operating as a
 	// domain member until it restarts.
@@ -202,9 +202,6 @@ func renameError(status uint32) string {
 	switch status {
 	case 5:
 		return "access denied; the AD account may not rename computer objects in this OU (ERROR_ACCESS_DENIED)"
-	case 2:
-		// A rename passes no OU, so NativeError's OU advice would mislead.
-		return syscall.Errno(status).Error()
 	}
 	return NativeError(status)
 }

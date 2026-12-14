@@ -23,15 +23,13 @@ func NativeError(status uint32) string {
 		return "the join credential was rejected (ERROR_LOGON_FAILURE)"
 	case 1355:
 		return "the domain does not exist or could not be contacted (ERROR_NO_SUCH_DOMAIN)"
-	case 2:
-		// LDAP "no such object" reaches NetJoinDomain as ERROR_FILE_NOT_FOUND,
-		// and the system text ("cannot find the file specified") names no
-		// file an admin could look for. The usual cause is an OU that does
-		// not exist, is not a full distinguished name, or whose DC= parts
-		// name a different domain from the one being joined.
-		return "the OU was not found in the domain being joined (ERROR_FILE_NOT_FOUND); check the OU and the domain name on the host's Active Directory tab in FOG: the OU must exist and its DC= parts must spell the domain name, or leave the OU empty for the default Computers container"
 	case 8557:
-		return "the OU does not exist or the account may not create objects in it (ERROR_DS_NO_SUCH_OBJECT)"
+		// 8557 is the machine account quota, not a missing OU (that is
+		// 8240): an account without the Create Computer objects right may
+		// join only ms-DS-MachineAccountQuota computers, 10 by default.
+		return "the join account has created as many computer accounts as the domain allows it (ERROR_DS_MACHINE_ACCOUNT_QUOTA_EXCEEDED); delegate Create Computer objects on the OU to the join account"
+	case 8240:
+		return "the OU does not exist (ERROR_DS_NO_SUCH_OBJECT); check the OU on the host's Active Directory tab in FOG"
 	case 5:
 		return "access denied; the join account lacks rights on the target OU (ERROR_ACCESS_DENIED)"
 	case nerrUserExists:
@@ -45,4 +43,17 @@ func NativeError(status uint32) string {
 		return "the computer object exists and domain policy blocks this account from reusing it (NERR_AccountReuseBlockedByPolicy); list the join account in the GPO \"Domain controller: Allow computer account re-use during domain join\" (KB5020276), or delete the old computer object"
 	}
 	return syscall.Errno(status).Error()
+}
+
+// JoinError is NativeError for a status NetJoinDomain returned. Only a join
+// passes an OU, so only a join may blame one for status 2: LDAP "no such
+// object" reaches NetJoinDomain as ERROR_FILE_NOT_FOUND, and the system text
+// ("cannot find the file specified") names no file an admin could look for.
+// The usual cause is an OU that does not exist, is not a full distinguished
+// name, or whose DC= parts name a different domain from the one joined.
+func JoinError(status uint32) string {
+	if status == 2 {
+		return "the OU was not found in the domain being joined (ERROR_FILE_NOT_FOUND); check the OU and the domain name on the host's Active Directory tab in FOG: the OU's DC= parts must spell the domain name, or leave the OU empty for the default Computers container"
+	}
+	return NativeError(status)
 }

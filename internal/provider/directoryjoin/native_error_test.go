@@ -16,14 +16,25 @@ func TestNativeError(t *testing.T) {
 		{2691, "NERR_SetupAlreadyJoined"},
 		{nerrUserExists, "NERR_UserExists"},
 		{1326, "ERROR_LOGON_FAILURE"},
-		// The system text for 2 names a file; the message must name the OU.
-		{2, "Active Directory tab"},
+		{8557, "ERROR_DS_MACHINE_ACCOUNT_QUOTA_EXCEEDED"},
+		{8240, "ERROR_DS_NO_SUCH_OBJECT"},
 		// Not in the table: falls back to the system text.
 		{0x7fffffff, syscall.Errno(0x7fffffff).Error()},
 	} {
 		if got := NativeError(tc.status); !strings.Contains(got, tc.want) {
 			t.Errorf("NativeError(%d) = %q, want it to contain %q", tc.status, got, tc.want)
 		}
+	}
+	// Status 2 means the OU only for a join, which is the one call that
+	// passes an OU. A rename or rebind must keep the system text.
+	if got := JoinError(2); !strings.Contains(got, "Active Directory tab") {
+		t.Errorf("JoinError(2) = %q, want it to name the OU to check", got)
+	}
+	if got, want := NativeError(2), syscall.Errno(2).Error(); got != want {
+		t.Errorf("NativeError(2) = %q, want the system text %q", got, want)
+	}
+	if got, want := JoinError(1326), NativeError(1326); got != want {
+		t.Errorf("JoinError(1326) = %q, want NativeError's %q", got, want)
 	}
 	// A domain admin join account turns AD's reuse check off for every
 	// computer, so the 2732 advice must never suggest one (forum 18344).
