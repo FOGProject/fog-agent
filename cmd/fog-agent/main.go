@@ -647,12 +647,13 @@ func runAgent(ctx context.Context, args []string) error {
 			directoryHeld = true
 		}
 		if err == nil && directoryOn && !skipDirectory {
-			if changed, e := refreshDirectoryCheck(st, resp.DirectoryCheck); e != nil {
-				out.say("directory observation: " + e.Error())
+			changed, obsErr := refreshDirectoryCheck(st, resp.DirectoryCheck)
+			if obsErr != nil {
+				out.say("directory observation: " + obsErr.Error())
 			} else {
 				directoryCheckChanged = changed
 			}
-			operationBlocked := rejoinPoll(ctx, st, client, resp.DirectoryRejoin, resp.Revision, holds, out)
+			operationBlocked := rejoinPoll(ctx, st, client, resp.DirectoryRejoin, obsErr, resp.Revision, holds, out)
 			if (resp.DirectoryHold || operationBlocked || resp.DirectoryRejoin != nil) && resp.State != nil {
 				holdDirectoryState(resp.State, hostname.Current)
 				directoryHeld = true

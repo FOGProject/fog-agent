@@ -2,6 +2,7 @@ package main
 
 import (
 	"errors"
+	"fmt"
 	"net"
 	"strings"
 	"time"
@@ -39,8 +40,16 @@ func refreshDirectoryCheck(st *enroll.State, check *enroll.DirectoryCheck) (bool
 	if dc == "" {
 		dc, err = findDirectoryDC(check.Domain)
 	}
+	if err != nil && !errors.Is(err, directoryjoin.ErrDCNotFound) {
+		return false, fmt.Errorf("domain controller lookup for %s: %w", check.Domain, err)
+	}
 	if err != nil {
-		return false, err
+		// The domain is the host's own Domain Name field. FOG copies the AD
+		// defaults into it only when the host is made, so a stale copy
+		// fails here on every poll (Discord report, 2026-12-15). Name the
+		// domain and the field.
+		return false, fmt.Errorf("could not find a domain controller for %s, the Domain Name on the host's Active Directory tab in FOG; "+
+			"check that field (it does not follow FOG Settings > Active Directory Defaults) and that this PC's DNS resolves the domain", check.Domain)
 	}
 	o, err := observeRejoin(dc)
 	if err != nil {

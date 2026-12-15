@@ -35,7 +35,7 @@ func FindDomainController(domain string) (string, error) {
 	proc := netapi32Observe.NewProc("DsGetDcNameW")
 	status, _, _ := proc.Call(0, uintptr(unsafe.Pointer(d)), 0, 0, 0x40001011, uintptr(unsafe.Pointer(&result)))
 	if status != 0 || result == nil {
-		return "", errors.New("directory controller discovery failed")
+		return "", ErrDCNotFound
 	}
 	defer procNetAPIBufferFree.Call(uintptr(unsafe.Pointer(result)))
 	name := strings.TrimPrefix(windows.UTF16PtrToString(result.Name), `\\`)

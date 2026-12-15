@@ -89,6 +89,7 @@ var blockedReasonHints = map[string]string{
 	"directory_domain_mismatch":        "this PC is joined to a different domain than the host's AD Domain setting; check the AD Domain field in FOG or the domain in the image",
 	"directory_secure_channel_unknown": "Test-ComputerSecureChannel gave no answer; a domain-joined image whose computer account does not exist causes this; check the image is not domain-joined, or create the account",
 	"directory_observation_unknown":    "the server could not trust this PC's directory observation; update the FOG server for the exact cause",
+	"directory_observation_required":   "the server has no current directory observation from this PC; the agent sends one on the next poll",
 	"directory_local_operation_requires_review": "this PC keeps a record of an earlier directory operation that the server no longer tracks; " +
 		"for a failed one, use \"Clear directory operation review\" on the host's Active Directory tab, or deploy the host again",
 }
@@ -118,12 +119,12 @@ func domainMismatch(operation, planned, observed string) string {
 
 // rejoinPoll runs this poll's rejoin plan and says whether the agent refused
 // it. A hold on the rename and the join goes to Agent Activity as well as to
-// this PC's log (fog-agent#84).
-func rejoinPoll(ctx context.Context, st *enroll.State, c *enroll.Client, plan *directoryjoin.RejoinPlan, revision string, holds *holdReporter, out *sayer) (refused bool) {
+// this PC's log (fog-agent#84). obsErr is this poll's observation failure,
+// or nil.
+func rejoinPoll(ctx context.Context, st *enroll.State, c *enroll.Client, plan *directoryjoin.RejoinPlan, obsErr error, revision string, holds *holdReporter, out *sayer) (refused bool) {
 	err := processRejoin(ctx, st, c, plan, out)
-	line := rejoinHoldLine(plan, err)
-	if err != nil {
-		// processRejoin says a blocked plan's line itself, not an error's.
+	line := rejoinHoldLine(plan, err, obsErr)
+	if line != "" {
 		out.say(line)
 	}
 	holds.observe(ctx, c, revision, line, out)
@@ -133,12 +134,19 @@ func rejoinPoll(ctx context.Context, st *enroll.State, c *enroll.Client, plan *d
 // rejoinHoldLine says why this poll's rejoin holds the rename and the domain
 // join: the agent refused the plan (err), or the server blocked it. "" means
 // the rejoin holds nothing for a reason the server cannot already see.
-func rejoinHoldLine(plan *directoryjoin.RejoinPlan, err error) string {
+//
+// A server waiting for an observation the agent could not make gets the
+// agent's reason in place of the hint. That line also goes to Agent
+// Activity, so the admin sees the cause in FOG, not only on the PC.
+func rejoinHoldLine(plan *directoryjoin.RejoinPlan, err, obsErr error) string {
 	if err != nil {
 		return "directory rejoin: " + err.Error()
 	}
 	if plan != nil && plan.Phase == "blocked" {
 		line := "directory rejoin: blocked (" + plan.Reason + ")"
+		if plan.Reason == "directory_observation_required" && obsErr != nil {
+			return line + ": " + obsErr.Error()
+		}
 		if h := blockedReasonHint(plan.Reason); h != "" {
 			line += ": " + h
 		}
@@ -321,11 +329,8 @@ func processRejoin(ctx context.Context, st *enroll.State, c *enroll.Client, p *d
 		return nil
 	}
 	if p.Phase == "blocked" {
-		line := "directory rejoin: blocked (" + p.Reason + ")"
-		if h := blockedReasonHint(p.Reason); h != "" {
-			line += ": " + h
-		}
-		out.say(line)
+		// rejoinPoll says the blocked line, with this poll's observation
+		// failure when there is one.
 		return nil
 	}
 	// Validate also rejects any plan version other than 2.
