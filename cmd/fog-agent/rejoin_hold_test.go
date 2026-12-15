@@ -156,7 +156,7 @@ func TestObservationFailureNamesTheHostDomain(t *testing.T) {
 	var detail string
 	_ = json.Unmarshal(rr.requests[0]["detail"], &detail)
 	for _, want := range []string{"blocked (directory_observation_required)", "domain controller for old.example",
-		"AD Domain on the host's Active Directory tab", "Active Directory Defaults"} {
+		"Domain Name on the host's Active Directory tab", "Active Directory Defaults"} {
 		if !strings.Contains(detail, want) {
 			t.Fatalf("Agent Activity detail %q does not contain %q", detail, want)
 		}
