@@ -40,8 +40,11 @@ func refreshDirectoryCheck(st *enroll.State, check *enroll.DirectoryCheck) (bool
 	if dc == "" {
 		dc, err = findDirectoryDC(check.Domain)
 	}
+	if err != nil && !errors.Is(err, directoryjoin.ErrDCNotFound) {
+		return false, fmt.Errorf("domain controller lookup for %s: %w", check.Domain, err)
+	}
 	if err != nil {
-		// The domain is the host's own AD Domain field. FOG copies the AD
+		// The domain is the host's own Domain Name field. FOG copies the AD
 		// defaults into it only when the host is made, so a stale copy
 		// fails here on every poll (Discord report, 2026-12-15). Name the
 		// domain and the field.

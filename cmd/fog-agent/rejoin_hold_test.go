@@ -131,7 +131,7 @@ func TestObservationFailureNamesTheHostDomain(t *testing.T) {
 	saved := findDirectoryDC
 	t.Cleanup(func() { findDirectoryDC = saved })
 	findDirectoryDC = func(string) (string, error) {
-		return "", errors.New("directory controller discovery failed")
+		return "", directoryjoin.ErrDCNotFound
 	}
 	st, err := enroll.Load(t.TempDir())
 	if err != nil {
@@ -160,6 +160,16 @@ func TestObservationFailureNamesTheHostDomain(t *testing.T) {
 		if !strings.Contains(detail, want) {
 			t.Fatalf("Agent Activity detail %q does not contain %q", detail, want)
 		}
+	}
+
+	// A DC that was found but whose name is invalid is not a wrong domain:
+	// the line keeps the real cause and does not blame the Domain Name.
+	findDirectoryDC = func(string) (string, error) {
+		return "", errors.New("directory controller name invalid")
+	}
+	if _, e := refreshDirectoryCheck(st, check); e == nil || !strings.Contains(e.Error(), "directory controller name invalid") ||
+		strings.Contains(e.Error(), "Domain Name") {
+		t.Fatalf("invalid-name error: %v", e)
 	}
 
 	// With no observation failure, the static hint stands.
