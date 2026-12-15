@@ -24,6 +24,18 @@ func TestPollRequestCarriesTheHostname(t *testing.T) {
 	}
 }
 
+// The poll request declares snapin-node-v1. Without it the server never
+// sends a snapin source, and nothing errors.
+func TestPollRequestDeclaresSnapinNode(t *testing.T) {
+	st := &enroll.State{}
+	for _, skip := range []bool{true, false} {
+		req := newPollRequest(st, skip)
+		if !slices.Contains(req.Features, "snapin-node-v1") {
+			t.Errorf("skipDirectory=%v: features %q lack snapin-node-v1", skip, req.Features)
+		}
+	}
+}
+
 // The poll request declares the software-backends feature, with the
 // directory context on or off, so the server may send non-choco entries.
 func TestPollRequestDeclaresSoftwareBackends(t *testing.T) {

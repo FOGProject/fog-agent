@@ -46,6 +46,19 @@ type Task struct {
 	// with RunWithArgs inside the unzipped folder, which Placeholder
 	// names. Args is not used, as in the legacy client.
 	Pack bool `json:"pack"`
+	// Source names a storage node that holds the file. A server that omits
+	// it means the file comes from the main server only.
+	Source *Source `json:"source,omitempty"`
+}
+
+// Source is where a storage node serves one task's file, and what the
+// agent needs to trust that node: Pin is base64 of the SHA-256 of the
+// node leaf certificate's DER SubjectPublicKeyInfo, and Token is the bearer
+// token the node expects.
+type Source struct {
+	URL   string `json:"url"`
+	Pin   string `json:"pin"`
+	Token string `json:"token"`
 }
 
 // Placeholder is the token a pack's RunWith and RunWithArgs use for the
@@ -85,14 +98,29 @@ type Fetch func(ctx context.Context, w io.Writer) error
 
 // Run fetches, verifies and runs one task under dir, which it creates and
 // leaves clean. It reports; it never decides what happens next.
-func Run(ctx context.Context, t Task, dir string, fetch Fetch) Result {
+//
+// The fetchers are tried in order. A fetcher that errors, or that returns a
+// file with the wrong hash while a later fetcher remains, hands over to the
+// next one. The hash is the check for every source; the declared size is not
+// used, because it comes from a column that can be stale.
+func Run(ctx context.Context, t Task, dir string, fetches ...Fetch) Result {
 	work := filepath.Join(dir, strconv.Itoa(t.ID))
 	if err := os.MkdirAll(work, 0o700); err != nil {
 		return Result{Fetched: true, Status: StatusCannotRun, Details: "workdir: " + err.Error()}
 	}
 	defer os.RemoveAll(work)
 	path := filepath.Join(work, filepath.Base(t.File))
-	sum, err := download(ctx, path, fetch)
+	var sum string
+	var err error
+	for i, fetch := range fetches {
+		sum, err = download(ctx, path, fetch)
+		if err != nil {
+			continue
+		}
+		if strings.EqualFold(sum, t.SHA512) || i == len(fetches)-1 {
+			break
+		}
+	}
 	if err != nil {
 		return Result{Details: "fetch: " + err.Error()}
 	}

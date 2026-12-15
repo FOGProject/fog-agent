@@ -726,28 +726,40 @@ func (c *Client) Payload(ctx context.Context, capability string, id int, w io.Wr
 	// certificate and the connection pool are the same ones Poll uses.
 	hc := *c.HTTP
 	hc.Timeout = 0
-	resp, err := hc.Do(hr)
-	if err != nil {
+	return streamBody(&hc, hr, timer, capability, ErrUnauthorized, func(err error) error {
 		if s := stallError(err); s != nil {
 			return s
 		}
 		return explainUnreachable(err, c.ServerURL)
-	}
-	defer resp.Body.Close()
-	if resp.StatusCode == http.StatusUnauthorized {
-		return ErrUnauthorized
-	}
-	if resp.StatusCode != http.StatusOK {
-		raw, _ := io.ReadAll(io.LimitReader(resp.Body, 4096))
-		return fmt.Errorf("%s payload: HTTP %d: %s", capability, resp.StatusCode, strings.TrimSpace(string(raw)))
-	}
-	_, err = io.Copy(w, &stallReader{r: resp.Body, timer: timer})
-	if err != nil {
+	}, func(err error) error {
 		if s := stallError(err); s != nil {
 			return s
 		}
+		return err
+	}, w)
+}
+
+// streamBody sends hr and copies a 200 body into w under the stall timer.
+// label names the payload in the non-200 error. A non-nil unauthorized is
+// returned for a 401. doErr maps an error from sending the request, and
+// copyErr maps an error from copying the body.
+func streamBody(hc *http.Client, hr *http.Request, timer *time.Timer, label string, unauthorized error, doErr, copyErr func(error) error, w io.Writer) error {
+	resp, err := hc.Do(hr)
+	if err != nil {
+		return doErr(err)
 	}
-	return err
+	defer resp.Body.Close()
+	if resp.StatusCode == http.StatusUnauthorized && unauthorized != nil {
+		return unauthorized
+	}
+	if resp.StatusCode != http.StatusOK {
+		raw, _ := io.ReadAll(io.LimitReader(resp.Body, 4096))
+		return fmt.Errorf("%s payload: HTTP %d: %s", label, resp.StatusCode, strings.TrimSpace(string(raw)))
+	}
+	if _, err = io.Copy(w, &stallReader{r: resp.Body, timer: timer}); err != nil {
+		return copyErr(err)
+	}
+	return nil
 }
 
 // stallReader runs the stall timer, once the body starts, only while a

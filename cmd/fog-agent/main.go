@@ -7,7 +7,9 @@ import (
 	"bufio"
 	"bytes"
 	"context"
+	"crypto/sha512"
 	"crypto/tls"
+	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"flag"
@@ -1375,6 +1377,29 @@ func snapinReboot(detail string) reboot.Reason {
 	return reboot.Reason{Source: "snapin", Detail: detail, Force: true, Mode: reboot.ModeReboot}
 }
 
+// snapinFetchers lists where one snapin's file comes from, in order: the
+// storage node its entry names, then the main server. Any node failure, a
+// wrong hash included, falls back to the main server. The log line never
+// carries the token.
+func snapinFetchers(t snapin.Task, fallback snapin.Fetch, out *sayer) []snapin.Fetch {
+	var fetches []snapin.Fetch
+	if s := t.Source; s != nil {
+		fetches = append(fetches, func(ctx context.Context, w io.Writer) error {
+			h := sha512.New()
+			err := enroll.NodePayload(ctx, s.URL, s.Pin, s.Token, io.MultiWriter(w, h))
+			if err != nil {
+				out.say(fmt.Sprintf("snapin %q (task %d): storage node fetch failed (%s); using the main server", t.Name, t.ID, err))
+			} else if !strings.EqualFold(hex.EncodeToString(h.Sum(nil)), t.SHA512) {
+				// snapin.Run's own hash check does the fallback; this line
+				// only says why.
+				out.say(fmt.Sprintf("snapin %d: node copy hash mismatch, using the server", t.ID))
+			}
+			return err
+		})
+	}
+	return append(fetches, fallback)
+}
+
 // runSnapins runs the queue in order and reports each task. Two results:
 //
 //   - ok is false when a task is left open (a fetch failed), a report did
@@ -1386,9 +1411,9 @@ func snapinReboot(detail string) reboot.Reason {
 func runSnapins(ctx context.Context, st *enroll.State, client *enroll.Client, queue []snapin.Task, out *sayer) (ok, aborted bool) {
 	dir := filepath.Join(st.Dir, "snapins")
 	for _, t := range queue {
-		r := snapin.Run(ctx, t, dir, func(ctx context.Context, w io.Writer) error {
+		r := snapin.Run(ctx, t, dir, snapinFetchers(t, func(ctx context.Context, w io.Writer) error {
 			return client.Payload(ctx, "snapin", t.ID, w)
-		})
+		}, out)...)
 		if !r.Fetched {
 			out.say(fmt.Sprintf("snapin %q (task %d): %s; will retry next poll", t.Name, t.ID, r.Details))
 			return false, false
@@ -1808,7 +1833,7 @@ func newPollRequest(st *enroll.State, skipDirectory bool) enroll.PollRequest {
 	if !skipDirectory {
 		attachDirectoryContext(st, &req)
 	}
-	req.Features = append(req.Features, enroll.SoftwareBackendsFeature)
+	req.Features = append(req.Features, enroll.SoftwareBackendsFeature, enroll.SnapinNodeFeature)
 	// The name is sent on every poll. A read error leaves it empty (omitted)
 	// and is not logged: it must not fail or spam the poll.
 	if name, err := hostname.Current(); err == nil {

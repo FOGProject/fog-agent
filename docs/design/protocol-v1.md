@@ -393,6 +393,34 @@ block (see below).
 }
 ```
 
+An entry may also carry a `source` block. The server sends it only to an agent
+that declared `snapin-node-v1` in its poll `features`:
+
+```json
+"source": {"url": "https://node.example/fog/service/content.php?kind=snapin&task=41",
+           "pin": "<base64 SHA-256 of the node leaf's DER SubjectPublicKeyInfo>",
+           "token": "<64 lowercase hex>"}
+```
+
+The pin is curl's `--pinnedpubkey sha256//` value without the prefix:
+`base64.StdEncoding(sha256(cert.RawSubjectPublicKeyInfo))`. The agent fetches
+first from the `url`, with `Authorization: Bearer <token>`. Then it uses the
+main-server route in the table below.
+
+Only a `200` is a file. Any other answer falls back to the main server. So
+do a redirect, a pin mismatch, a non-`https` URL, a stall and a connection
+error.
+
+The agent trusts the node by the pin alone and skips chain verification. The
+pin arrived over the mutually authenticated channel to the main server. The
+agent offers the node no client certificate and follows no redirect.
+
+The sha512 check covers every source. A file from the node with the wrong
+hash is dropped, and the agent fetches from the main server. Only a wrong
+hash from the last source is reported as `hash_mismatch`. The agent does not
+check `size`, which can be stale. A server that does not send `source` keeps
+the main-server fetch, exactly as before.
+
 `reruns` is how many times the server requeued this task on a
 `reboot_rerun` answer; the agent does not act on it. A server that omits it
 means 0. The count is part of the snapins block, so the revision moves when
@@ -407,7 +435,7 @@ For each task, in order:
 
 | Step | Route | Server side |
 |---|---|---|
-| fetch | `GET /agent/v1/payload/snapin/{task}` | the task must belong to this host's own job (404 otherwise, the same message as "no such task"); marks the task, the job and the host's task in progress; streams the bytes from the storage node over the web tier's own FTP session, so the agent trusts only the server's certificate |
+| fetch | `GET /agent/v1/payload/snapin/{task}` (after the `source` node, when the entry has one) | the task must belong to this host's own job (404 otherwise, the same message as "no such task"); marks the task, the job and the host's task in progress; streams the bytes from the storage node over the web tier's own FTP session, so the agent trusts only the server's certificate |
 | verify | | the agent hashes as it downloads and refuses a sha512 that is not the one declared. That refusal is reported as status `hash_mismatch`, not retried: the file the server has is not the file it described, and the admin needs to see it |
 | run | | `run_with run_with_args file args`, or the file itself when `run_with` is empty (made executable on Unix). A `pack` is a zip: it is unzipped, `[FOG_SNAPIN_PATH]` in `run_with` and `run_with_args` becomes that folder, and `run_with run_with_args` runs inside it; `args` is not used, as in the legacy client. On Windows the arguments reach CreateProcess as typed, `%VAR%` expanded, never split and re-quoted. `timeout` seconds then the whole process group is killed, status `timeout`; a payload that could not start, or a pack that will not unzip, is `cannot_run` |
 | report | `POST /agent/v1/result` with `item: {id: task, status, exit_code, details}` | `status` is `ran` or one of the three above; `exit_code` is the program's own, untouched, meaningful only for `ran`; `details` the last 4 KB of output. The server answers `{"status":"ok","outcome":…}` |
@@ -1054,12 +1082,14 @@ what an agent can do comes from `protocol`, or from the agent's own declared
 capability list — never from parsing a version string. A protocol bump is a
 deliberate act with a migration story and a `426`; an agent release is not.
 
-The agent's declared list is `supported` in the poll request: the
-capabilities this **binary** implements, as against `capabilities` in the
-answer, which is what the **server** is offering this host. The two are
-different questions and the server has only ever been able to answer the
-second. A server that sees no `supported` key is talking to an agent built
-before the key existed.
+The agent declares what it can do in the `features` list of the poll request.
+Examples are `software-backends-v1` and `snapin-node-v1`. The `capabilities`
+list in the answer is different: it is what the **server** offers this host.
+The capabilities this binary reconciles stay local. The agent stores them next
+to the applied revision and does not send them in the poll. A server that sees
+no token in `features` is talking to an older agent. It sends that agent the
+older shape of the entry.
+
 # Target-based Windows directory operations
 
 The FOG AD Join/Rejoin enhancement requires the server to support both
@@ -1081,6 +1111,14 @@ every poll request. It means that the agent runs each software entry through
 the backend the entry names (`choco`, `flatpak` or `snap`). A server sends an
 agent that does not declare it only the entries whose backend is `choco`,
 because such an agent runs every entry through Chocolatey.
+
+The agent also declares `snapin-node-v1` in the `features` list of every
+poll request. It means that the agent can fetch a snapin from the storage
+node the entry's `source` names (see "Snapins"). A server sends an agent that
+does not declare it no `source`, so that agent fetches from the main server.
+A server that does not know the token never sends `source`, and the agent
+keeps the main-server fetch. If the agent never declared the token, the
+feature stays off with no error.
 
 The Windows startup path checks a due local update rollback before performing
 network feature or identity checks. A failed probe cannot suppress that
