@@ -47,7 +47,7 @@ func TestHoldReporterReportsOnceAfterTwoPolls(t *testing.T) {
 	rr := &resultRecorder{}
 	c := rr.client(t)
 	h := &holdReporter{}
-	line := rejoinHoldLine(nil, errors.New(domainMismatch("rename", "corp.example", "")))
+	line := rejoinHoldLine(nil, errors.New(domainMismatch("rename", "corp.example", "")), nil)
 
 	h.observe(context.Background(), c, "abc", line, &sayer{})
 	if len(rr.requests) != 0 {
@@ -81,8 +81,8 @@ func TestHoldReporterSkipsTransientAndReportsRecurrence(t *testing.T) {
 	rr := &resultRecorder{}
 	c := rr.client(t)
 	h := &holdReporter{}
-	transient := rejoinHoldLine(&directoryjoin.RejoinPlan{Phase: "blocked", Reason: "directory_observation_required"}, nil)
-	held := rejoinHoldLine(nil, errors.New("directory rejoin requires server confirmation"))
+	transient := rejoinHoldLine(&directoryjoin.RejoinPlan{Phase: "blocked", Reason: "directory_observation_required"}, nil, nil)
+	held := rejoinHoldLine(nil, errors.New("directory rejoin requires server confirmation"), nil)
 
 	for _, line := range []string{transient, "", held, held, "", held, held} {
 		h.observe(context.Background(), c, "abc", line, &sayer{})
@@ -97,7 +97,7 @@ func TestHoldReporterRetriesFailedReport(t *testing.T) {
 	rr := &resultRecorder{fail: true}
 	c := rr.client(t)
 	h := &holdReporter{}
-	line := rejoinHoldLine(&directoryjoin.RejoinPlan{Phase: "blocked", Reason: "directory_dc_unreachable"}, nil)
+	line := rejoinHoldLine(&directoryjoin.RejoinPlan{Phase: "blocked", Reason: "directory_dc_unreachable"}, nil, nil)
 
 	h.observe(context.Background(), c, "abc", line, &sayer{})
 	h.observe(context.Background(), c, "abc", line, &sayer{})
@@ -110,15 +110,61 @@ func TestHoldReporterRetriesFailedReport(t *testing.T) {
 }
 
 func TestRejoinHoldLine(t *testing.T) {
-	if got := rejoinHoldLine(nil, nil); got != "" {
+	if got := rejoinHoldLine(nil, nil, nil); got != "" {
 		t.Fatalf("no plan and no error: %q, want empty", got)
 	}
-	if got := rejoinHoldLine(&directoryjoin.RejoinPlan{Phase: "ready"}, nil); got != "" {
+	if got := rejoinHoldLine(&directoryjoin.RejoinPlan{Phase: "ready"}, nil, nil); got != "" {
 		t.Fatalf("a ready plan holds nothing the server cannot see: %q", got)
 	}
-	got := rejoinHoldLine(&directoryjoin.RejoinPlan{Phase: "blocked", Reason: "directory_dc_unreachable"}, nil)
+	got := rejoinHoldLine(&directoryjoin.RejoinPlan{Phase: "blocked", Reason: "directory_dc_unreachable"}, nil, nil)
 	if !strings.HasPrefix(got, "directory rejoin: blocked (directory_dc_unreachable): ") {
 		t.Fatalf("blocked line: %q", got)
+	}
+}
+
+// Discord report, 2026-12-15: the host's own AD Domain field held a domain
+// this PC could not find a DC for, so no observation was ever sent and every
+// poll logged "blocked (directory_observation_required)" with no cause. The
+// blocked line, which also goes to Agent Activity, now names the domain and
+// the field to check.
+func TestObservationFailureNamesTheHostDomain(t *testing.T) {
+	saved := findDirectoryDC
+	t.Cleanup(func() { findDirectoryDC = saved })
+	findDirectoryDC = func(string) (string, error) {
+		return "", errors.New("directory controller discovery failed")
+	}
+	st, err := enroll.Load(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	check := &enroll.DirectoryCheck{Name: "pc01", Domain: "old.example", Revision: strings.Repeat("a", 32)}
+	_, obsErr := refreshDirectoryCheck(st, check)
+	if obsErr == nil {
+		t.Fatal("a failed DC lookup returned no error")
+	}
+
+	rr := &resultRecorder{}
+	c := rr.client(t)
+	holds := &holdReporter{}
+	plan := &directoryjoin.RejoinPlan{Phase: "blocked", Reason: "directory_observation_required"}
+	for i := 0; i < 2; i++ {
+		rejoinPoll(context.Background(), st, c, plan, obsErr, "abc", holds, &sayer{})
+	}
+	if len(rr.requests) != 1 {
+		t.Fatalf("two polls sent %d results, want 1", len(rr.requests))
+	}
+	var detail string
+	_ = json.Unmarshal(rr.requests[0]["detail"], &detail)
+	for _, want := range []string{"blocked (directory_observation_required)", "domain controller for old.example",
+		"AD Domain on the host's Active Directory tab", "Active Directory Defaults"} {
+		if !strings.Contains(detail, want) {
+			t.Fatalf("Agent Activity detail %q does not contain %q", detail, want)
+		}
+	}
+
+	// With no observation failure, the static hint stands.
+	if got := rejoinHoldLine(plan, nil, nil); !strings.Contains(got, "the agent sends one on the next poll") {
+		t.Fatalf("no-failure line: %q", got)
 	}
 }
 
@@ -154,7 +200,7 @@ func TestRejoinPollReportsAHold(t *testing.T) {
 	holds := &holdReporter{}
 	plan := &directoryjoin.RejoinPlan{Phase: "blocked", Reason: "directory_dc_unreachable"}
 	for i := 0; i < 2; i++ {
-		if refused := rejoinPoll(context.Background(), st, c, plan, "abc", holds, &sayer{}); refused {
+		if refused := rejoinPoll(context.Background(), st, c, plan, nil, "abc", holds, &sayer{}); refused {
 			t.Fatalf("poll %d: a blocked plan is not a refusal", i+1)
 		}
 	}
