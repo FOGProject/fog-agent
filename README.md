@@ -33,7 +33,7 @@ See [PRIVACY.md](PRIVACY.md) for what it reports, and to where.
 |---|---|
 | Hostname | Renames the machine, also inside a domain |
 | Directory membership | Joins Active Directory, and reuses the computer object of a reimaged machine |
-| Software | Installs and removes packages through Chocolatey on Windows |
+| Software | Installs and removes packages through Chocolatey or winget on Windows, and flatpak or snap on Linux |
 | Snapins | Runs one-off scripts and installers |
 | Printers | Adds and removes printers |
 | Power | Shuts down and reboots on a schedule or on demand |
