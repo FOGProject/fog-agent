@@ -76,6 +76,8 @@ func main() {
 		err = cmdRun(os.Args[2:])
 	case "renew":
 		err = cmdRenew(os.Args[2:])
+	case "profiles":
+		err = cmdProfiles(os.Args[2:])
 	case "update":
 		err = cmdUpdate(os.Args[2:])
 	case "update-revert":
@@ -103,6 +105,7 @@ func usage() {
   fog-agent run [--server URL] [--ca FILE] [--token T] [--once] [--dir DIR]
                                           enroll if needed, then poll the server
   fog-agent renew [--dir DIR]             renew the certificate now, whatever its expiry
+  fog-agent profiles probe|enable|allow [--spki SHA256] [--dir DIR]
   fog-agent update --to VERSION           verify and apply a version now, without waiting for a poll
   fog-agent update-revert [--dir DIR]     put back the binary an update replaced
   fog-agent status [--dir DIR]
@@ -360,6 +363,12 @@ func enrollLoop(ctx context.Context, st *enroll.State, client *enroll.Client, re
 		resp, err := client.Enroll(ctx, req)
 		wait := 5 * time.Minute
 		switch {
+		case errors.Is(err, enroll.ErrUpgradeRequiresNewKey) && st.ProfileBound():
+			// A server-local legacy Directory Identity record does not
+			// authorize automatic key rotation or a fresh request that
+			// could walk around a locally removed seat.
+			err = fmt.Errorf("enroll: this profile needs local Directory Identity review before a key reset: %w", err)
+			out.say(err.Error())
 		case errors.Is(err, enroll.ErrUpgradeRequiresNewKey) && !rotated:
 			// The server holds this key's request without the directory
 			// identity feature, and the key can never acquire it (forum
@@ -427,6 +436,13 @@ func cmdEnroll(args []string) error {
 	if err != nil {
 		return err
 	}
+	st, err = selectCredentialProfile(context.Background(), st)
+	if err != nil {
+		return err
+	}
+	if st.ProfileBound() && *f.token != "" {
+		return errors.New("--token is unavailable in credential profile mode")
+	}
 	out := &sayer{}
 	if runtime.GOOS == "windows" {
 		probe, e := st.Client()
@@ -444,8 +460,12 @@ func cmdEnroll(args []string) error {
 		}
 		// Off is not an error here: enrollRequest settles the key as it did
 		// before the feature.
-		if directoryOn, _, e = prepareDirectoryIdentity(context.Background(), st, probe, out); e != nil {
+		var retry bool
+		if directoryOn, retry, e = prepareDirectoryIdentity(context.Background(), st, probe, out); e != nil {
 			return e
+		}
+		if st.ProfileBound() && retry && len(st.Cert) == 0 {
+			return errors.New("enroll: waiting to verify the server's Directory Identity requirements")
 		}
 	} else if *reset {
 		return errors.New("identity reset is supported on Windows only")
@@ -502,10 +522,22 @@ func runAgent(ctx context.Context, args []string) error {
 	if err != nil {
 		return err
 	}
+	_, enabled, err := st.Profiles()
+	if err != nil {
+		return err
+	}
+	if enabled {
+		return runCredentialProfiles(ctx, f, once, st)
+	}
+	return runAgentSession(ctx, f, once, st)
+}
+
+func runAgentSession(ctx context.Context, f commonFlags, once *bool, st *enroll.State) error {
 	client, err := st.Client()
 	if err != nil {
 		return err
 	}
+	defer client.HTTP.CloseIdleConnections()
 	out := &sayer{}
 	// The clone and reimage guard (design doc 4.4) runs on every start, not
 	// only on the way into an enrollment. A captured image carries the
@@ -572,11 +604,25 @@ func runAgent(ctx context.Context, args []string) error {
 		}
 		probedAtStart = false
 		if len(st.Cert) == 0 {
+			if st.ProfileBound() && runtime.GOOS == "windows" && directoryRetry {
+				if *once {
+					return errors.New("enroll: waiting to verify the server's Directory Identity requirements")
+				}
+				select {
+				case <-ctx.Done():
+					return ctx.Err()
+				case <-time.After(profileProbeInterval):
+				}
+				continue
+			}
 			// A token setup kept for us outranks nothing on the command
 			// line: the service is registered with plain `run`.
 			token := *f.token
 			if token == "" {
 				token = st.Config.PendingToken
+			}
+			if st.ProfileBound() {
+				token = ""
 			}
 			req, err := enrollRequest(st, token, out)
 			if err != nil {
@@ -636,6 +682,9 @@ func runAgent(ctx context.Context, args []string) error {
 		sent := attachFacts(st, &req, now, out)
 		sessionDigest, sessionsSent := watch.attach(st, &req, now)
 		resp, err := client.Poll(ctx, req)
+		if st.ProfileBound() && ctx.Err() != nil {
+			return ctx.Err()
+		}
 		directoryHeld := false
 		if err == nil && skipDirectory && resp.State != nil {
 			// The identity is unverified, so no directory or hostname
@@ -669,6 +718,9 @@ func runAgent(ctx context.Context, args []string) error {
 			}
 			if *once {
 				return err
+			}
+			if st.ProfileBound() {
+				return errReselectProfile
 			}
 			continue
 		case errors.Is(err, enroll.ErrUnauthorized):
@@ -710,6 +762,9 @@ func runAgent(ctx context.Context, args []string) error {
 			}
 			if *once {
 				return enroll.ErrUnauthorized
+			}
+			if st.ProfileBound() {
+				return errReselectProfile
 			}
 			continue
 		case err != nil:
@@ -2235,6 +2290,10 @@ func cmdRenew(args []string) error {
 	if err := repairConfig(st, &sayer{}); err != nil {
 		return err
 	}
+	st, err = selectCredentialProfile(context.Background(), st)
+	if err != nil {
+		return err
+	}
 	if len(st.Cert) == 0 {
 		return errors.New("not enrolled: nothing to renew")
 	}
@@ -2279,6 +2338,10 @@ func cmdStatus(args []string) error {
 		return err
 	}
 	st, err := enroll.Load(*dir)
+	if err != nil {
+		return err
+	}
+	st, err = selectCredentialProfile(context.Background(), st)
 	if err != nil {
 		return err
 	}
@@ -2492,6 +2555,23 @@ func settleTrust(f commonFlags, out *sayer) (*enroll.State, error) {
 // lose the token. A fresh directory with no server or CA is an error.
 func prepareState(f commonFlags, out *sayer) (*enroll.State, error) {
 	askMissing(f)
+	root, err := enroll.Load(*f.dir)
+	if err != nil {
+		return nil, err
+	}
+	if _, enabled, err := root.Profiles(); err != nil {
+		return nil, err
+	} else if enabled {
+		if *f.token != "" {
+			return nil, errors.New("--token is unavailable in credential profile mode")
+		}
+		if err := restrictStateDir(*f.dir); err != nil {
+			return nil, err
+		}
+		// The service owns profile selection and enrollment. In particular
+		// an MSI upgrade must not re-enroll the unspecialized root state.
+		return openState(f)
+	}
 	// Setup has an admin present, so it is the one place trust that no
 	// longer verifies the server is settled again. The service never does
 	// this by itself: openState stays as it was.

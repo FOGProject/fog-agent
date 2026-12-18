@@ -1,0 +1,60 @@
+# Server credential profiles
+
+Independent FOG servers can share a DNS name and Web trust chain while
+issuing their own Agent certificates. Opt-in credential profiles let the
+agent keep using each previously approved certificate after a DNS change.
+Protocol v1 and the server's own enrollment policy stay in place.
+
+## Trust and selection
+
+The agent opens an anonymous TLS connection to the configured HTTPS
+origin and verifies the certificate chain and name using its configured
+trust. It identifies the server by the SHA-256 hash of the verified
+leaf's DER SubjectPublicKeyInfo. Servers that share a Web key share a
+profile identity. Renewal with the same Web key keeps the profile.
+
+Every connection used to poll, renew, enroll or report for a profile
+verifies both HTTPS and the selected SPKI again before presenting a
+client certificate or sending HTTP data. The API continues to refuse
+redirects. A missing profile, key change or failed HTTPS check prevents
+credential use. The operator adds a verified fingerprint explicitly.
+
+The running service checks the origin on a separate TLS connection every
+ten seconds. The Windows resolver, including its DNS cache and TTL, still
+selects the address. When the verified peer changes or cannot be reached,
+the session is canceled and its idle connections are closed before
+another profile runs. A temporary outage does not delete credentials.
+
+## Enrollment and state
+
+Use the profiles commands on a stopped agent when enabling the mode and
+binding existing credentials. Fresh state can be initialized with
+`profiles enable --server URL --ca FILE`. For an existing enrollment,
+use `profiles enable --spki SHA256` after independently confirming the
+fingerprint against the intended server. The legacy state stays in its
+original directory and is selected only by that binding. Use
+`profiles probe` to display the verified peer fingerprint and
+`profiles allow --spki SHA256` to approve the currently reachable peer.
+The server still issues its own client certificate. No enrollment tokens
+are sent in profile mode. An existing server can also authorize a recent
+local deployment under its native policy. For click-only enrollment,
+configure that server's existing deployment approval window to zero.
+
+New profiles inherit the device key and its hardware identity record.
+Credentials and operational state are stored separately. An authenticated
+seat removal drops that profile's certificate and prompts an enrollment
+using that profile's current key. Windows negotiates Directory Identity
+against the selected server. If a legacy enrollment there requires a new
+key for Directory Identity, profile mode waits for local review. An
+explicit reset can affect the selected Windows profile. The native
+hardware and server clone checks still run before reusing a credential.
+
+Signed binary updates and their manifest sequence floor are device-wide.
+The initiating profile owns its probation success and rollback report.
+Profile mode is enabled after any outstanding probation completes.
+Its update path rejects a downgrade to an older binary because that
+binary could ignore the profile configuration. Rollback of an update
+started in profile mode retains the previous binary's profile support.
+With profiles disabled, the original single-server path and data
+formats continue to work. A binary older than this feature can reuse the
+original single-server state only when directed to its original server.

@@ -48,10 +48,11 @@ const (
 // starts, which the service manager already checks, but that it can still
 // talk to the server it is managed by.
 type Probation struct {
-	From     string    `json:"from"`
-	To       string    `json:"to"`
-	Sequence int64     `json:"sequence"`
-	Deadline time.Time `json:"deadline"`
+	From        string    `json:"from"`
+	To          string    `json:"to"`
+	Sequence    int64     `json:"sequence"`
+	Deadline    time.Time `json:"deadline"`
+	ProfileSPKI string    `json:"profile_spki,omitempty"`
 }
 
 // Reverted is the record a revert leaves behind for the restored binary
@@ -59,10 +60,11 @@ type Probation struct {
 // record, which Revert deletes: the whole point is that it outlives the
 // thing that caused it.
 type Reverted struct {
-	From   string    `json:"from"`
-	To     string    `json:"to"`
-	At     time.Time `json:"at"`
-	Reason string    `json:"reason"`
+	From        string    `json:"from"`
+	To          string    `json:"to"`
+	At          time.Time `json:"at"`
+	Reason      string    `json:"reason"`
+	ProfileSPKI string    `json:"profile_spki,omitempty"`
 }
 
 // LoadReverted reads a pending revert report, or nil when there is none.
@@ -253,7 +255,7 @@ func Revert(cfg Config, reason string) (*Probation, error) {
 	// the machine alone. A missing report costs visibility, and the state
 	// column still shows the host stuck below its desired version.
 	if b, err := json.Marshal(Reverted{
-		From: p.From, To: p.To, At: time.Now().UTC(), Reason: reason,
+		From: p.From, To: p.To, At: time.Now().UTC(), Reason: reason, ProfileSPKI: p.ProfileSPKI,
 	}); err == nil {
 		_ = writeFileSync(filepath.Join(cfg.StateDir, revertedFile), b, 0o600)
 	}

@@ -65,6 +65,13 @@ func updateConfig(st *enroll.State) update.Config {
 		exe = ""
 	}
 	roots, n := release.Roots()
+	minVersion := firstSelfUpdatingVersion
+	if _, enabled, err := st.Profiles(); st.ProfileBound() || enabled || err != nil {
+		// An older binary can ignore the profile marker and send the
+		// legacy credential to an unexpected peer. Automatic rollback
+		// still restores the binary that armed this update.
+		minVersion = Version
+	}
 	return update.Config{
 		Current:            Version,
 		GOOS:               runtime.GOOS,
@@ -72,9 +79,10 @@ func updateConfig(st *enroll.State) update.Config {
 		Roots:              roots,
 		RootCount:          n,
 		DefaultManifestURL: DefaultManifestURL,
-		MinDowngrade:       firstSelfUpdatingVersion,
+		MinDowngrade:       minVersion,
 		ExePath:            exe,
-		StateDir:           st.Dir,
+		StateDir:           st.DeviceDir(),
+		ProfileSPKI:        st.ProfileSPKI(),
 		Fetch:              update.HTTPFetch(manifestClient(st)),
 		Now:                time.Now,
 		Probation:          probationWindow,
@@ -139,7 +147,7 @@ func checkProbation(st *enroll.State, out *sayer) bool {
 }
 
 func checkProbationWithRevert(st *enroll.State, out *sayer, revert func(string) error) bool {
-	p, err := update.LoadProbation(st.Dir)
+	p, err := update.LoadProbation(st.DeviceDir())
 	if err != nil {
 		out.say("update: " + err.Error())
 		return false
@@ -168,11 +176,14 @@ func checkProbationWithRevert(st *enroll.State, out *sayer, revert func(string) 
 // test: not that the binary starts, which the service manager already
 // checks, but that it can still talk to the server that manages it.
 func passedProbation(st *enroll.State, out *sayer) {
-	p, err := update.LoadProbation(st.Dir)
+	p, err := update.LoadProbation(st.DeviceDir())
 	if err != nil || p == nil {
 		return
 	}
-	if err := update.ClearProbation(st.Dir); err != nil {
+	if p.ProfileSPKI != "" && p.ProfileSPKI != st.ProfileSPKI() {
+		return
+	}
+	if err := update.ClearProbation(st.DeviceDir()); err != nil {
 		out.say("update: clearing probation: " + err.Error())
 		return
 	}
@@ -193,8 +204,11 @@ func passedProbation(st *enroll.State, out *sayer) {
 // be worse than reporting it late, but not sending it at all is worse than
 // either.
 func reportRevert(ctx context.Context, st *enroll.State, client *enroll.Client, out *sayer) {
-	r, err := update.LoadReverted(st.Dir)
+	r, err := update.LoadReverted(st.DeviceDir())
 	if err != nil || r == nil {
+		return
+	}
+	if r.ProfileSPKI != "" && r.ProfileSPKI != st.ProfileSPKI() {
 		return
 	}
 	detail := fmt.Sprintf("reverted: %s -> %s", r.To, r.From)
@@ -210,7 +224,7 @@ func reportRevert(ctx context.Context, st *enroll.State, client *enroll.Client, 
 		out.say("result: " + err.Error())
 		return
 	}
-	if err := update.ClearReverted(st.Dir); err != nil {
+	if err := update.ClearReverted(st.DeviceDir()); err != nil {
 		out.say("update: clearing the revert report: " + err.Error())
 	}
 }

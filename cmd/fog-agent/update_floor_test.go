@@ -6,8 +6,25 @@ import (
 	"testing"
 	"time"
 
+	"github.com/FOGProject/fog-agent/internal/enroll"
 	"github.com/FOGProject/fog-agent/internal/provider/update"
 )
+
+func TestProfileUpdateDoesNotInstallABinaryThatCanIgnoreProfiles(t *testing.T) {
+	st, err := enroll.Load(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got := updateConfig(st).MinDowngrade; got != firstSelfUpdatingVersion {
+		t.Fatalf("single-server update floor changed: %q", got)
+	}
+	if err := st.EnableProfiles(context.Background(), ""); err != nil {
+		t.Fatal(err)
+	}
+	if got := updateConfig(st).MinDowngrade; got != Version {
+		t.Fatalf("profile update floor = %q, want current build %q", got, Version)
+	}
+}
 
 // The downgrade floor must never sit above the oldest release that can
 // actually carry a fleet forward, or it forbids the one recovery it exists
