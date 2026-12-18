@@ -14,8 +14,11 @@ import (
 	"github.com/FOGProject/fog-agent/internal/provider/update"
 )
 
-// openTestProfile approves a profile for pin on root by writing the file
-// AllowProfile writes (it needs a live server to write it) and opens it.
+// openTestProfile approves a profile for pin on root and opens it. It writes
+// the approved file by hand, copying the format AllowProfile uses in
+// internal/enroll/profiles.go (the pin plus "\n" at profiles/<pin>/approved).
+// It does not call AllowProfile because that probes a live TLS server for the
+// peer's SPKI, and these tests have no server.
 func openTestProfile(t *testing.T, root *enroll.State, pin string) *enroll.State {
 	t.Helper()
 	dir := filepath.Join(root.Dir, "profiles", pin)

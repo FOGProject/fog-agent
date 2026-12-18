@@ -27,6 +27,10 @@ The version is not stored in a file. It is stamped from the tag at build time
 (`build/cross.sh` -> `-ldflags -X main.Version=`), so the tag IS the version
 and there is nothing to bump first.
 
+The one exception is `firstProfileVersion` in `cmd/fog-agent/update.go`. The
+release that first ships credential profiles must be 0.1.51, or the constant
+must be updated to that release's version before tagging.
+
     cd /home/telliott/fog-agent
     git switch main && git pull
     go test ./... -count=1          # release.yml runs this too and fails on it

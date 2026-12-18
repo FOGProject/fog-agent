@@ -45,7 +45,8 @@ Credentials and operational state are stored separately. An authenticated
 seat removal drops that profile's certificate and prompts an enrollment
 using that profile's current key. Windows negotiates Directory Identity
 against the selected server. If a legacy enrollment there requires a new
-key for Directory Identity, profile mode waits for local review. An
+key for Directory Identity, the agent makes one new key for that profile
+only, once per enrollment loop, and leaves other profiles untouched. An
 explicit reset can affect the selected Windows profile. The native
 hardware and server clone checks still run before reusing a credential.
 

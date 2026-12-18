@@ -363,12 +363,6 @@ func enrollLoop(ctx context.Context, st *enroll.State, client *enroll.Client, re
 		resp, err := client.Enroll(ctx, req)
 		wait := 5 * time.Minute
 		switch {
-		case errors.Is(err, enroll.ErrUpgradeRequiresNewKey) && st.ProfileBound():
-			// A server-local legacy Directory Identity record does not
-			// authorize automatic key rotation or a fresh request that
-			// could walk around a locally removed seat.
-			err = fmt.Errorf("enroll: this profile needs local Directory Identity review before a key reset: %w", err)
-			out.say(err.Error())
 		case errors.Is(err, enroll.ErrUpgradeRequiresNewKey) && !rotated:
 			// The server holds this key's request without the directory
 			// identity feature, and the key can never acquire it (forum
@@ -628,8 +622,6 @@ func runAgentSession(ctx context.Context, f commonFlags, once *bool, st *enroll.
 				}
 				continue
 			}
-			// A token setup kept for us outranks nothing on the command
-			// line: the service is registered with plain `run`.
 			token := enrollToken(st, *f.token)
 			req, err := enrollRequest(st, token, out)
 			if err != nil {

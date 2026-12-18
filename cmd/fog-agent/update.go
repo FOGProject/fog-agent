@@ -47,11 +47,8 @@ var DefaultManifestURL = "https://fogproject.org/version/agent-stable.json"
 // a fleet forward, never in step with the current release.
 const firstSelfUpdatingVersion = "0.1.2"
 
-// firstProfileVersion is the first release that carries server credential
-// profiles (design 0021), and so the oldest binary profile mode will agree
-// to become. The latest release when profiles were written was v0.1.50, so
-// the release that ships them is the next one. Correct this if the release
-// that first ships profiles is numbered differently.
+// 0.1.51 is the first release with credential profiles; an older binary
+// ignores profiles, so profile mode never downgrades below it.
 const firstProfileVersion = "0.1.51"
 
 // probationWindow is how long a new binary has to complete one successful

@@ -14,6 +14,7 @@ import (
 	"strings"
 	"time"
 
+	"golang.org/x/sys/windows"
 	"golang.org/x/sys/windows/svc"
 	"golang.org/x/sys/windows/svc/eventlog"
 	"golang.org/x/sys/windows/svc/mgr"
@@ -481,8 +482,11 @@ func serviceRunning() (bool, error) {
 	}
 	defer m.Disconnect()
 	s, err := m.OpenService(serviceName)
-	if err != nil {
+	if errors.Is(err, windows.ERROR_SERVICE_DOES_NOT_EXIST) {
 		return false, nil
+	}
+	if err != nil {
+		return false, err
 	}
 	defer s.Close()
 	st, err := s.Query()
