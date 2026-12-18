@@ -532,6 +532,19 @@ func runAgent(ctx context.Context, args []string) error {
 	return runAgentSession(ctx, f, once, st)
 }
 
+// enrollToken is the token an enrollment sends. A token setup kept
+// outranks nothing on the command line: the service is registered with
+// plain `run`. A profile-bound state never sends one.
+func enrollToken(st *enroll.State, flagToken string) string {
+	if st.ProfileBound() {
+		return ""
+	}
+	if flagToken != "" {
+		return flagToken
+	}
+	return st.Config.PendingToken
+}
+
 func runAgentSession(ctx context.Context, f commonFlags, once *bool, st *enroll.State) error {
 	client, err := st.Client()
 	if err != nil {
@@ -617,13 +630,7 @@ func runAgentSession(ctx context.Context, f commonFlags, once *bool, st *enroll.
 			}
 			// A token setup kept for us outranks nothing on the command
 			// line: the service is registered with plain `run`.
-			token := *f.token
-			if token == "" {
-				token = st.Config.PendingToken
-			}
-			if st.ProfileBound() {
-				token = ""
-			}
+			token := enrollToken(st, *f.token)
 			req, err := enrollRequest(st, token, out)
 			if err != nil {
 				return err

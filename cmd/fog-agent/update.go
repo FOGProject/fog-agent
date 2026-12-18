@@ -47,6 +47,13 @@ var DefaultManifestURL = "https://fogproject.org/version/agent-stable.json"
 // a fleet forward, never in step with the current release.
 const firstSelfUpdatingVersion = "0.1.2"
 
+// firstProfileVersion is the first release that carries server credential
+// profiles (design 0021), and so the oldest binary profile mode will agree
+// to become. The latest release when profiles were written was v0.1.50, so
+// the release that ships them is the next one. Correct this if the release
+// that first ships profiles is numbered differently.
+const firstProfileVersion = "0.1.51"
+
 // probationWindow is how long a new binary has to complete one successful
 // authenticated poll. Three poll intervals at the five-minute default:
 // long enough that one missed poll is not a revert, short enough that a
@@ -68,9 +75,11 @@ func updateConfig(st *enroll.State) update.Config {
 	minVersion := firstSelfUpdatingVersion
 	if _, enabled, err := st.Profiles(); st.ProfileBound() || enabled || err != nil {
 		// An older binary can ignore the profile marker and send the
-		// legacy credential to an unexpected peer. Automatic rollback
-		// still restores the binary that armed this update.
-		minVersion = Version
+		// legacy credential to an unexpected peer. Any release from
+		// firstProfileVersion on honors it, so a downgrade between those
+		// is allowed. Automatic rollback still restores the binary that
+		// armed this update.
+		minVersion = firstProfileVersion
 	}
 	return update.Config{
 		Current:            Version,
@@ -180,9 +189,9 @@ func passedProbation(st *enroll.State, out *sayer) {
 	if err != nil || p == nil {
 		return
 	}
-	if p.ProfileSPKI != "" && p.ProfileSPKI != st.ProfileSPKI() {
-		return
-	}
+	// Probation is device-wide: a successful authenticated poll from any
+	// profile proves the new binary can still talk to a managing server.
+	// ProfileSPKI only routes the rollback report (see reportRevert).
 	if err := update.ClearProbation(st.DeviceDir()); err != nil {
 		out.say("update: clearing probation: " + err.Error())
 		return

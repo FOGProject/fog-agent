@@ -17,6 +17,10 @@ const profileProbeInterval = 10 * time.Second
 // enrollment, so Windows negotiates Directory Identity without the old cert.
 var errReselectProfile = errors.New("reload the current server credential profile")
 
+// agentServiceRunning is a variable so a test can stand in for the service
+// manager.
+var agentServiceRunning = serviceRunning
+
 func cmdProfiles(args []string) error {
 	if len(args) == 0 {
 		return errors.New("use profiles probe, profiles enable, or profiles allow")
@@ -32,6 +36,14 @@ func cmdProfiles(args []string) error {
 	}
 	if *f.token != "" {
 		return errors.New("--token is unavailable in credential profile mode")
+	}
+	if args[0] == "enable" {
+		// Design 0021: enabling rewrites state a running agent reads.
+		if running, err := agentServiceRunning(); err != nil {
+			return err
+		} else if running {
+			return errors.New("stop the fog-agent service before enabling credential profiles")
+		}
 	}
 	st, err := enroll.Load(*f.dir)
 	if args[0] == "enable" && err == nil {

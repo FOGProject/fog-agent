@@ -104,11 +104,11 @@ func (st *State) EnableProfiles(ctx context.Context, legacy string) error {
 		return errors.New("credential profiles are already enabled")
 	}
 	if len(st.Cert) > 0 && legacy == "" {
-		return errors.New("existing credentials require an explicitly verified --legacy-spki")
+		return errors.New("existing credentials require an explicitly verified --spki")
 	}
 	if legacy != "" {
 		if len(st.Cert) == 0 {
-			return errors.New("no existing credential to bind to --legacy-spki")
+			return errors.New("no existing credential to bind to --spki")
 		}
 		if err := st.confirmSPKI(ctx, legacy); err != nil {
 			return err

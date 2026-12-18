@@ -37,8 +37,8 @@ original directory and is selected only by that binding. Use
 `profiles allow --spki SHA256` to approve the currently reachable peer.
 The server still issues its own client certificate. No enrollment tokens
 are sent in profile mode. An existing server can also authorize a recent
-local deployment under its native policy. For click-only enrollment,
-configure that server's existing deployment approval window to zero.
+local deployment under its native policy. Approval stays on the server:
+the agent does not ask the server to relax or skip it.
 
 New profiles inherit the device key and its hardware identity record.
 Credentials and operational state are stored separately. An authenticated
@@ -50,10 +50,12 @@ explicit reset can affect the selected Windows profile. The native
 hardware and server clone checks still run before reusing a credential.
 
 Signed binary updates and their manifest sequence floor are device-wide.
-The initiating profile owns its probation success and rollback report.
-Profile mode is enabled after any outstanding probation completes.
-Its update path rejects a downgrade to an older binary because that
-binary could ignore the profile configuration. Rollback of an update
+Probation is device-wide: a successful authenticated poll from any
+profile clears it. The initiating profile only receives the rollback
+report. Profile mode is enabled after any outstanding probation completes.
+Its update path rejects a downgrade below the first release that carries
+profiles, because an older binary could ignore the profile configuration.
+A downgrade to any profile-capable release is allowed. Rollback of an update
 started in profile mode retains the previous binary's profile support.
 With profiles disabled, the original single-server path and data
 formats continue to work. A binary older than this feature can reuse the

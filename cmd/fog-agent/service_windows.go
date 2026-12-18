@@ -472,6 +472,26 @@ func serviceStatus() error {
 	return nil
 }
 
+// serviceRunning reports whether the installed service is not stopped.
+// An absent service is not running.
+func serviceRunning() (bool, error) {
+	m, err := mgr.Connect()
+	if err != nil {
+		return false, fmt.Errorf("service manager: %w (run from an administrator prompt)", err)
+	}
+	defer m.Disconnect()
+	s, err := m.OpenService(serviceName)
+	if err != nil {
+		return false, nil
+	}
+	defer s.Close()
+	st, err := s.Query()
+	if err != nil {
+		return false, err
+	}
+	return st.State != svc.Stopped, nil
+}
+
 // restrictStateDir is the ACL cut for the state directory, done before
 // the key is ever written into it, since ProgramData lets every user read
 // what others create there.

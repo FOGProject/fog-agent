@@ -21,8 +21,8 @@ func TestProfileUpdateDoesNotInstallABinaryThatCanIgnoreProfiles(t *testing.T) {
 	if err := st.EnableProfiles(context.Background(), ""); err != nil {
 		t.Fatal(err)
 	}
-	if got := updateConfig(st).MinDowngrade; got != Version {
-		t.Fatalf("profile update floor = %q, want current build %q", got, Version)
+	if got := updateConfig(st).MinDowngrade; got != firstProfileVersion {
+		t.Fatalf("profile update floor = %q, want first profile release %q", got, firstProfileVersion)
 	}
 }
 
