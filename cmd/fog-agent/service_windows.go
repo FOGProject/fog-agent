@@ -14,6 +14,7 @@ import (
 	"strings"
 	"time"
 
+	"golang.org/x/sys/windows"
 	"golang.org/x/sys/windows/svc"
 	"golang.org/x/sys/windows/svc/eventlog"
 	"golang.org/x/sys/windows/svc/mgr"
@@ -470,6 +471,29 @@ func serviceStatus() error {
 	}
 	fmt.Fprintf(logOut, "%s: %s (pid %d)\n", serviceName, name, st.ProcessId)
 	return nil
+}
+
+// serviceRunning reports whether the installed service is not stopped.
+// An absent service is not running.
+func serviceRunning() (bool, error) {
+	m, err := mgr.Connect()
+	if err != nil {
+		return false, fmt.Errorf("service manager: %w (run from an administrator prompt)", err)
+	}
+	defer m.Disconnect()
+	s, err := m.OpenService(serviceName)
+	if errors.Is(err, windows.ERROR_SERVICE_DOES_NOT_EXIST) {
+		return false, nil
+	}
+	if err != nil {
+		return false, err
+	}
+	defer s.Close()
+	st, err := s.Query()
+	if err != nil {
+		return false, err
+	}
+	return st.State != svc.Stopped, nil
 }
 
 // restrictStateDir is the ACL cut for the state directory, done before

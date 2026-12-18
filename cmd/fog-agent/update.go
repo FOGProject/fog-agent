@@ -47,6 +47,10 @@ var DefaultManifestURL = "https://fogproject.org/version/agent-stable.json"
 // a fleet forward, never in step with the current release.
 const firstSelfUpdatingVersion = "0.1.2"
 
+// 0.1.51 is the first release with credential profiles; an older binary
+// ignores profiles, so profile mode never downgrades below it.
+const firstProfileVersion = "0.1.51"
+
 // probationWindow is how long a new binary has to complete one successful
 // authenticated poll. Three poll intervals at the five-minute default:
 // long enough that one missed poll is not a revert, short enough that a
@@ -65,6 +69,15 @@ func updateConfig(st *enroll.State) update.Config {
 		exe = ""
 	}
 	roots, n := release.Roots()
+	minVersion := firstSelfUpdatingVersion
+	if _, enabled, err := st.Profiles(); st.ProfileBound() || enabled || err != nil {
+		// An older binary can ignore the profile marker and send the
+		// legacy credential to an unexpected peer. Any release from
+		// firstProfileVersion on honors it, so a downgrade between those
+		// is allowed. Automatic rollback still restores the binary that
+		// armed this update.
+		minVersion = firstProfileVersion
+	}
 	return update.Config{
 		Current:            Version,
 		GOOS:               runtime.GOOS,
@@ -72,9 +85,10 @@ func updateConfig(st *enroll.State) update.Config {
 		Roots:              roots,
 		RootCount:          n,
 		DefaultManifestURL: DefaultManifestURL,
-		MinDowngrade:       firstSelfUpdatingVersion,
+		MinDowngrade:       minVersion,
 		ExePath:            exe,
-		StateDir:           st.Dir,
+		StateDir:           st.DeviceDir(),
+		ProfileSPKI:        st.ProfileSPKI(),
 		Fetch:              update.HTTPFetch(manifestClient(st)),
 		Now:                time.Now,
 		Probation:          probationWindow,
@@ -139,7 +153,7 @@ func checkProbation(st *enroll.State, out *sayer) bool {
 }
 
 func checkProbationWithRevert(st *enroll.State, out *sayer, revert func(string) error) bool {
-	p, err := update.LoadProbation(st.Dir)
+	p, err := update.LoadProbation(st.DeviceDir())
 	if err != nil {
 		out.say("update: " + err.Error())
 		return false
@@ -168,11 +182,14 @@ func checkProbationWithRevert(st *enroll.State, out *sayer, revert func(string) 
 // test: not that the binary starts, which the service manager already
 // checks, but that it can still talk to the server that manages it.
 func passedProbation(st *enroll.State, out *sayer) {
-	p, err := update.LoadProbation(st.Dir)
+	p, err := update.LoadProbation(st.DeviceDir())
 	if err != nil || p == nil {
 		return
 	}
-	if err := update.ClearProbation(st.Dir); err != nil {
+	// Probation is device-wide: a successful authenticated poll from any
+	// profile proves the new binary can still talk to a managing server.
+	// ProfileSPKI only routes the rollback report (see reportRevert).
+	if err := update.ClearProbation(st.DeviceDir()); err != nil {
 		out.say("update: clearing probation: " + err.Error())
 		return
 	}
@@ -193,8 +210,11 @@ func passedProbation(st *enroll.State, out *sayer) {
 // be worse than reporting it late, but not sending it at all is worse than
 // either.
 func reportRevert(ctx context.Context, st *enroll.State, client *enroll.Client, out *sayer) {
-	r, err := update.LoadReverted(st.Dir)
+	r, err := update.LoadReverted(st.DeviceDir())
 	if err != nil || r == nil {
+		return
+	}
+	if r.ProfileSPKI != "" && r.ProfileSPKI != st.ProfileSPKI() {
 		return
 	}
 	detail := fmt.Sprintf("reverted: %s -> %s", r.To, r.From)
@@ -210,7 +230,7 @@ func reportRevert(ctx context.Context, st *enroll.State, client *enroll.Client, 
 		out.say("result: " + err.Error())
 		return
 	}
-	if err := update.ClearReverted(st.Dir); err != nil {
+	if err := update.ClearReverted(st.DeviceDir()); err != nil {
 		out.say("update: clearing the revert report: " + err.Error())
 	}
 }

@@ -25,3 +25,8 @@ func cmdService([]string) error {
 func restrictStateDir(string) error     { return nil }
 func postSetup() error                  { return nil }
 func setupLog(string) (*os.File, error) { return nil, nil }
+
+// serviceRunning cannot tell here: the agent keeps no lock or pid file and
+// systemd or launchd own the unit, so the "stop the service first" rule for
+// `profiles enable` is documented rather than enforced on these systems.
+func serviceRunning() (bool, error) { return false, nil }

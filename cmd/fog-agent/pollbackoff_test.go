@@ -34,9 +34,9 @@ func TestEveryPollBranchThatSkipsTheWaitChangesSomething(t *testing.T) {
 		t.Fatalf("parsing main.go: %v", err)
 	}
 
-	run := findFunc(file, "runAgent")
+	run := findFunc(file, "runAgentSession")
 	if run == nil {
-		t.Fatal("runAgent not found in main.go; this guard is anchored on it")
+		t.Fatal("runAgentSession not found in main.go; this guard is anchored on the polling loop")
 	}
 
 	sw := findPollSwitch(run)

@@ -94,6 +94,9 @@ type Config struct {
 	// is staged and the probation record kept.
 	ExePath  string
 	StateDir string
+	// ProfileSPKI routes the eventual rollback report to the initiating
+	// server. The replay floor and rollback itself are machine-wide.
+	ProfileSPKI string
 
 	// Busy reports that something is mid-flight which must not be
 	// interrupted: a snapin payload running, a package install, a
@@ -184,7 +187,7 @@ func Run(ctx context.Context, d Desired, cfg Config) (provider.Result, bool) {
 	// that is about our own housekeeping rather than about the payload.
 	if err := Arm(cfg, Probation{
 		From: cfg.Current, To: d.Version, Sequence: m.Sequence,
-		Deadline: now.Add(cfg.Probation),
+		Deadline: now.Add(cfg.Probation), ProfileSPKI: cfg.ProfileSPKI,
 	}); err != nil {
 		return failed(DetailCannotArm + ": " + err.Error()), false
 	}
