@@ -182,3 +182,63 @@ func TestProfileSessionWaitsForMonitor(t *testing.T) {
 		t.Fatal("did not return after the monitor stopped")
 	}
 }
+
+// A DNS answer that changes on every lookup (a random subset of many
+// records, an AAAA answer that comes and goes) probes no more often than
+// the minimum gap allows.
+func TestProfileFlappingDNSKeepsTheProbeGap(t *testing.T) {
+	pin := strings.Repeat("a", 64)
+	const gap = 20 * time.Millisecond
+	const run = 200 * time.Millisecond
+	var probes, lookups atomic.Int32
+	profileSeams(t, time.Millisecond, time.Hour, gap,
+		func(context.Context, commonFlags, *bool, *enroll.State) error {
+			time.Sleep(run)
+			return nil
+		},
+		func(*enroll.State, context.Context) (string, error) { probes.Add(1); return pin, nil },
+		func(context.Context, string) ([]string, error) {
+			if lookups.Add(1)%2 == 0 {
+				return []string{"192.0.2.1"}, nil
+			}
+			return []string{"192.0.2.1", "192.0.2.2"}, nil
+		})
+	root, f := profileRoot(t)
+	once := false
+	if err := runProfileSession(context.Background(), f, &once, root, root, pin); err != nil {
+		t.Fatalf("session: %v", err)
+	}
+	// One probe per gap, plus one for the first change.
+	if n, most := probes.Load(), int32(run/gap)+1; n > most {
+		t.Fatalf("%d probes in %v with a %v gap, want at most %d", n, run, gap, most)
+	}
+	if probes.Load() == 0 {
+		t.Fatal("a changed address set never probed")
+	}
+}
+
+// A probe that fails (the server is unreachable) keeps the session: its
+// client still accepts only the selected SPKI.
+func TestProfileFailedProbeKeepsSession(t *testing.T) {
+	pin := strings.Repeat("a", 64)
+	var probes atomic.Int32
+	profileSeams(t, time.Hour, time.Hour, 0,
+		func(ctx context.Context, _ commonFlags, _ *bool, _ *enroll.State) error {
+			hintProfileProbe(ctx)
+			time.Sleep(50 * time.Millisecond)
+			if probes.Load() == 0 {
+				t.Error("the poll failure did not probe")
+			}
+			return ctx.Err()
+		},
+		func(*enroll.State, context.Context) (string, error) {
+			probes.Add(1)
+			return "", errors.New("connection refused")
+		},
+		stableLookup)
+	root, f := profileRoot(t)
+	once := false
+	if err := runProfileSession(context.Background(), f, &once, root, root, pin); err != nil {
+		t.Fatalf("a failed probe ended the session: %v", err)
+	}
+}

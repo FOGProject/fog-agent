@@ -23,9 +23,12 @@ The running service checks the origin on a separate TLS connection. It
 does not do this on a short timer: at 1,000 agents a ten-second check is
 100 handshakes a second on each server. It checks when the service name
 resolves to a different set of addresses (looked up every ten seconds,
-through the system resolver and its cache), when a poll fails (at most
-once every ten seconds), and otherwise every 15 minutes with random
-jitter. The system resolver, including its DNS cache and TTL, still
+the rate at which the old check also looked it up; Go's own resolver on
+Linux without systemd-resolved caches nothing, so each lookup is a DNS
+query), when a poll fails, and otherwise every 15 minutes with random
+jitter. An address change or a failed poll starts at most one check
+every ten seconds, so a DNS answer that flaps costs no more than the old
+check. The system resolver, including its DNS cache and TTL, still
 selects the address. When the verified peer changes, the session is
 canceled and its idle connections are closed before another profile
 runs. A failed check keeps the session, because its connections still

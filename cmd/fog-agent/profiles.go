@@ -23,10 +23,14 @@ import (
 // fallback. The values are variables so a test can shorten them.
 var (
 	// profileResolveInterval is how often a session looks up the service
-	// name. The resolver cache answers it; it opens no TLS connection.
+	// name. A lookup opens no TLS connection. It is not always cached: Go's
+	// own resolver (CGO_ENABLED=0 on Linux without systemd-resolved) keeps
+	// no cache and sends A and AAAA queries each time. The old monitor
+	// looked the name up at this same rate, inside each 10 s probe.
 	profileResolveInterval = 10 * time.Second
-	// profileProbeMinGap is the least time between two probes that poll
-	// failures start, so an outage costs no more than the old 10 s cadence.
+	// profileProbeMinGap is the least time between two triggered probes,
+	// so a failing poll or a flapping DNS answer costs no more than the old
+	// 10 s cadence. A trigger inside the gap waits for it, not dropped.
 	profileProbeMinGap = 10 * time.Second
 	// profileFallbackInterval catches a change that leaves the address set
 	// as it was, such as a new server behind the same address.
@@ -234,6 +238,10 @@ func watchProfile(session context.Context, cancel context.CancelFunc, rootDir, h
 	defer fallback.Stop()
 	addrs := serviceAddresses(session, host)
 	var last time.Time
+	// pending is a trigger (new addresses or a failed poll) that has not
+	// probed yet because the last probe was inside the minimum gap. The
+	// next resolve tick after the gap probes for it.
+	pending := false
 	for {
 		probe := false
 		select {
@@ -241,9 +249,11 @@ func watchProfile(session context.Context, cancel context.CancelFunc, rootDir, h
 			return
 		case <-resolve.C:
 			if now := serviceAddresses(session, host); now != "" && now != addrs {
-				addrs, probe = now, true
+				addrs, pending = now, true
 			}
+			probe = pending && time.Since(last) >= profileProbeMinGap
 		case <-hint:
+			pending = true
 			probe = time.Since(last) >= profileProbeMinGap
 		case <-fallback.C:
 			probe = true
@@ -252,7 +262,7 @@ func watchProfile(session context.Context, cancel context.CancelFunc, rootDir, h
 		if !probe {
 			continue
 		}
-		last = time.Now()
+		last, pending = time.Now(), false
 		// Reload discovery trust independently of the session's mutable
 		// profile, including when it is the legacy state.
 		st, err := enroll.Load(rootDir)
