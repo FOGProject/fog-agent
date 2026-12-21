@@ -183,6 +183,8 @@ type Config struct {
 // State is the on-disk material. Load never generates anything by itself;
 // callers decide when a key should exist.
 type State struct {
+	profileSPKI          string
+	trustDir             string
 	DirectoryCheck       *DirectoryCheck
 	DirectoryObservation *DirectoryObservation
 	DirectoryObservedAt  time.Time
@@ -432,10 +434,17 @@ func (st *State) HasTrust() bool {
 // Client builds the client for what the state settled: the pinned bundle,
 // or this machine's trust store.
 func (st *State) Client() (*Client, error) {
+	var c *Client
+	var err error
 	if st.Config.SystemTrust {
-		return NewSystemTrustClient(st.Config.ServerURL), nil
+		c = NewSystemTrustClient(st.Config.ServerURL)
+	} else {
+		c, err = NewClient(st.Config.ServerURL, st.CA())
 	}
-	return NewClient(st.Config.ServerURL, st.CA())
+	if err == nil && st.ProfileBound() {
+		c.tlsConfig.VerifyConnection = checkSPKI(st.profileSPKI)
+	}
+	return c, err
 }
 
 // ReadCABundle reads a CA file the person installing the agent pointed at
@@ -467,7 +476,7 @@ func ReadCABundle(path string) ([]byte, error) {
 
 // CA returns the stored bundle, or nil if none.
 func (st *State) CA() []byte {
-	b, _ := os.ReadFile(filepath.Join(st.Dir, caFile))
+	b, _ := os.ReadFile(filepath.Join(st.DeviceDir(), caFile))
 	return b
 }
 

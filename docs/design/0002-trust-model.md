@@ -22,6 +22,10 @@ must keep.
 
 ## Trust anchors
 
+The optional [server credential profiles](0021-server-credential-profiles.md)
+add a verified Web leaf SPKI check for independent servers that share a
+service name. The existing CA and hostname checks in this design still apply.
+
 | Who trusts what | Anchor | Where it comes from |
 |---|---|---|
 | Agent trusts the server | settled at install, settled again by setup only when it fails verification, and kept in its state dir: a pinned CA bundle, or, for a web UI on a public or corporate certificate only, the system trust store and the server's name | a file handed over with `--ca`; the CA the server publishes, fetched and then confirmed by fingerprint; or the machine's own trust, checked by the probe (below) |

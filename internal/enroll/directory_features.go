@@ -226,7 +226,8 @@ func (st *State) RememberIdentity(live identity.Host) error {
 	return e
 }
 
-// Explicit local rotation only, never a response to an ambiguous identity or timeout.
+// An explicit reset, or one rotation on a server's enrollment_upgrade_requires_new_key
+// refusal (forum 18319); never a response to an ambiguous identity or timeout.
 func (st *State) RotateIdentity(live identity.Host) error {
 	// Only a terminal marker may leave the active slot during identity
 	// rotation. Keep its bytes as history, including an earlier key's marker
