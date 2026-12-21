@@ -618,7 +618,7 @@ func runAgentSession(ctx context.Context, f commonFlags, once *bool, st *enroll.
 				select {
 				case <-ctx.Done():
 					return ctx.Err()
-				case <-time.After(profileProbeInterval):
+				case <-time.After(profileRetryMin):
 				}
 				continue
 			}
@@ -768,6 +768,9 @@ func runAgentSession(ctx context.Context, f commonFlags, once *bool, st *enroll.
 			continue
 		case err != nil:
 			out.say("poll: " + err.Error())
+			// The server may have moved: in profile mode, check which
+			// server the service name now reaches.
+			hintProfileProbe(ctx)
 		default:
 			// A poll got through, so any run of refusals is over: it must
 			// not carry over toward the grace period of a later, unrelated

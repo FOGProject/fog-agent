@@ -5,13 +5,66 @@ import (
 	"errors"
 	"flag"
 	"fmt"
+	"math/rand/v2"
+	"net"
+	"net/url"
+	"slices"
+	"strings"
 	"time"
 
 	"github.com/FOGProject/fog-agent/internal/enroll"
 	"github.com/FOGProject/fog-agent/internal/provider/update"
 )
 
-const profileProbeInterval = 10 * time.Second
+// A probe is an anonymous TLS handshake with the server. A session does not
+// probe on a timer of its own: at 1,000 agents a 10-second probe is 100
+// handshakes a second on each server. It probes when the service name
+// resolves to new addresses, when a poll fails, and on a long jittered
+// fallback. The values are variables so a test can shorten them.
+var (
+	// profileResolveInterval is how often a session looks up the service
+	// name. The resolver cache answers it; it opens no TLS connection.
+	profileResolveInterval = 10 * time.Second
+	// profileProbeMinGap is the least time between two probes that poll
+	// failures start, so an outage costs no more than the old 10 s cadence.
+	profileProbeMinGap = 10 * time.Second
+	// profileFallbackInterval catches a change that leaves the address set
+	// as it was, such as a new server behind the same address.
+	profileFallbackInterval = 15 * time.Minute
+	// profileRetryMin and profileRetryMax bound the wait between attempts
+	// to select a profile when the server is unreachable or not approved.
+	profileRetryMin = 10 * time.Second
+	profileRetryMax = 5 * time.Minute
+)
+
+// Test seams: the session a profile runs, the probe, and the name lookup.
+var (
+	agentSession       = runAgentSession
+	probeSPKI          = (*enroll.State).ProbeSPKI
+	resolveServiceName = net.DefaultResolver.LookupHost
+)
+
+// jittered returns a duration from d/2 to 3d/2, so a fleet that restarted
+// together does not probe together.
+func jittered(d time.Duration) time.Duration {
+	if d <= 0 {
+		return d
+	}
+	return d/2 + rand.N(d)
+}
+
+type profileProbeHintKey struct{}
+
+// hintProfileProbe asks the session's profile monitor to probe the server
+// now. It is a no-op outside a profile session.
+func hintProfileProbe(ctx context.Context) {
+	if ch, ok := ctx.Value(profileProbeHintKey{}).(chan struct{}); ok {
+		select {
+		case ch <- struct{}{}:
+		default:
+		}
+	}
+}
 
 // An authenticated, profile-local revocation needs a fresh client before
 // enrollment, so Windows negotiates Directory Identity without the old cert.
@@ -107,18 +160,20 @@ func runCredentialProfiles(ctx context.Context, f commonFlags, once *bool, root 
 		return errors.New("credential profile enrollment requires local approval; --token is unavailable in profile mode")
 	}
 	out := &sayer{}
+	retry := profileRetryMin
 	for {
 		if checkProbation(root, out) {
 			return errUpdated
 		}
-		pin, err := root.ProbeSPKI(ctx)
+		pin, err := probeSPKI(root, ctx)
 		if err == nil {
 			var profile *enroll.State
 			profile, err = root.OpenProfile(pin, readIdentity())
 			if err == nil {
+				retry = profileRetryMin
 				directoryOn, directoryRetry = false, false
 				if *once {
-					return runAgentSession(ctx, f, once, profile)
+					return agentSession(ctx, f, once, profile)
 				}
 				out.say("selected server credential profile " + pin)
 				err = runProfileSession(ctx, f, once, root, profile, pin)
@@ -144,45 +199,90 @@ func runCredentialProfiles(ctx context.Context, f commonFlags, once *bool, root 
 			return err
 		}
 		out.say("credential profiles: " + err.Error())
+		// Back off while the server is unreachable or the profile waits
+		// for approval, so a fleet does not probe every 10 s for hours.
 		select {
 		case <-ctx.Done():
 			return ctx.Err()
-		case <-time.After(profileProbeInterval):
+		case <-time.After(jittered(retry)):
+		}
+		retry = min(retry*2, profileRetryMax)
+	}
+}
+
+// serviceAddresses returns the sorted addresses the service name resolves
+// to, or "" when the lookup fails.
+func serviceAddresses(ctx context.Context, host string) string {
+	addrs, err := resolveServiceName(ctx, host)
+	if err != nil || len(addrs) == 0 {
+		return ""
+	}
+	slices.Sort(addrs)
+	return strings.Join(addrs, ",")
+}
+
+// watchProfile probes on a new anonymous TLS connection, so a pooled
+// connection to the old server cannot hide a verified DNS change. It probes
+// when the service name resolves to new addresses, when the session hints
+// that a poll failed, and on the jittered fallback. It cancels the session
+// when the verified peer is a different SPKI. A failed probe keeps the
+// session: its client still accepts only pin.
+func watchProfile(session context.Context, cancel context.CancelFunc, rootDir, host, pin string, hint <-chan struct{}) {
+	resolve := time.NewTicker(profileResolveInterval)
+	defer resolve.Stop()
+	fallback := time.NewTimer(jittered(profileFallbackInterval))
+	defer fallback.Stop()
+	addrs := serviceAddresses(session, host)
+	var last time.Time
+	for {
+		probe := false
+		select {
+		case <-session.Done():
+			return
+		case <-resolve.C:
+			if now := serviceAddresses(session, host); now != "" && now != addrs {
+				addrs, probe = now, true
+			}
+		case <-hint:
+			probe = time.Since(last) >= profileProbeMinGap
+		case <-fallback.C:
+			probe = true
+			fallback.Reset(jittered(profileFallbackInterval))
+		}
+		if !probe {
+			continue
+		}
+		last = time.Now()
+		// Reload discovery trust independently of the session's mutable
+		// profile, including when it is the legacy state.
+		st, err := enroll.Load(rootDir)
+		if err != nil {
+			cancel()
+			return
+		}
+		actual, err := probeSPKI(st, session)
+		if err == nil && actual != pin {
+			cancel()
+			return
 		}
 	}
 }
 
-// Resolve on a new anonymous TLS connection even when the HTTP transport
-// has a live pooled connection. One session owns all work for one profile.
-// Wait for it to unwind before running a different profile.
+// One session owns all work for one profile. Wait for it and its monitor
+// to unwind before running a different profile.
 func runProfileSession(ctx context.Context, f commonFlags, once *bool, root, profile *enroll.State, pin string) error {
-	session, cancel := context.WithCancel(ctx)
+	hint := make(chan struct{}, 1)
+	session, cancel := context.WithCancel(context.WithValue(ctx, profileProbeHintKey{}, hint))
 	done := make(chan struct{})
 	go func() {
 		defer close(done)
-		ticker := time.NewTicker(profileProbeInterval)
-		defer ticker.Stop()
-		for {
-			select {
-			case <-session.Done():
-				return
-			case <-ticker.C:
-				// Reload discovery trust independently of the session's
-				// mutable profile, including when it is the legacy state.
-				probe, err := enroll.Load(root.Dir)
-				if err != nil {
-					cancel()
-					return
-				}
-				actual, err := probe.ProbeSPKI(session)
-				if err != nil || actual != pin {
-					cancel()
-					return
-				}
-			}
+		host := ""
+		if u, err := url.Parse(root.Config.ServerURL); err == nil {
+			host = u.Hostname()
 		}
+		watchProfile(session, cancel, root.Dir, host, pin, hint)
 	}()
-	err := runAgentSession(session, f, once, profile)
+	err := agentSession(session, f, once, profile)
 	switched := session.Err() != nil
 	cancel()
 	<-done

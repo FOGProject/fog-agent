@@ -19,11 +19,20 @@ client certificate or sending HTTP data. The API continues to refuse
 redirects. A missing profile, key change or failed HTTPS check prevents
 credential use. The operator adds a verified fingerprint explicitly.
 
-The running service checks the origin on a separate TLS connection every
-ten seconds. The Windows resolver, including its DNS cache and TTL, still
-selects the address. When the verified peer changes or cannot be reached,
-the session is canceled and its idle connections are closed before
-another profile runs. A temporary outage does not delete credentials.
+The running service checks the origin on a separate TLS connection. It
+does not do this on a short timer: at 1,000 agents a ten-second check is
+100 handshakes a second on each server. It checks when the service name
+resolves to a different set of addresses (looked up every ten seconds,
+through the system resolver and its cache), when a poll fails (at most
+once every ten seconds), and otherwise every 15 minutes with random
+jitter. The system resolver, including its DNS cache and TTL, still
+selects the address. When the verified peer changes, the session is
+canceled and its idle connections are closed before another profile
+runs. A failed check keeps the session, because its connections still
+accept only the selected SPKI. While no profile can be selected (the
+server is unreachable or its SPKI is not approved) the agent retries
+from ten seconds, doubling to five minutes, with jitter. A temporary
+outage does not delete credentials.
 
 ## Enrollment and state
 
