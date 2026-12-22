@@ -108,9 +108,9 @@ logs the reason once per task.
 - The task block carries a valid `winpe`. The server sends it only when a
   complete media has "Use for WIM imaging", the server has an https address
   with a pin, and the task is one WinPE can run.
-- No plugin chooses the storage node for the host (the Location plugin does),
-  and the host's primary MAC is not set to ignore imaging. The server leaves
-  `winpe` out in both cases.
+- At least one storage node of the image can serve the task over HTTPS, and
+  the host's primary MAC is not set to ignore imaging. Otherwise the server
+  leaves `winpe` out.
 - The machine is x64 Windows on x64 hardware.
 - The parent folders pass section 4 rule 7.
 - The volume with the staged files is not encrypted by BitLocker. Boot Manager
@@ -148,8 +148,9 @@ server changed the media, the script or the pin.
 - `ip=` is the server address the agent is connected to. WinPE uses it when it
   cannot resolve the name in `web`. The pin authenticates the server.
 - `boot=local` tells the script that no boot menu chose a storage node. The
-  script then leaves out `taskinfo`, and `hostinfo.php` chooses and records
-  the node.
+  script then leaves out `taskinfo`. `hostinfo.php` chooses the node with the
+  boot menu's own code, plugins included, and saves it on the task before it
+  gives a token. Tom approved this on 2026-12-22.
 
 ## 7. Arming
 
@@ -245,3 +246,4 @@ The lab proof comes before the merge, on a temporary Windows VM:
 | 4 | One PXE attempt after a failed local boot | The once-per-task rule would otherwise end the task with no PXE attempt |
 | 5 | BitLocker on the volume with the staged files means PXE | Boot Manager would have to unlock the volume for a changed boot |
 | 6 | Administrators read, SYSTEM writes | The staged file runs with full control of the machine |
+| 7 | `hostinfo.php` chooses the storage node as the boot menu does | Tom, 2026-12-22. A local boot never visits the boot menu, so a group deploy would read only from the main node |
