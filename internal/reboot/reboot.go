@@ -11,6 +11,8 @@ import (
 	"sort"
 	"strings"
 	"time"
+
+	"github.com/FOGProject/fog-agent/internal/winpe"
 )
 
 // SourceTask is the reason source for a FOG task waiting to boot the
@@ -47,6 +49,9 @@ type Task struct {
 	ID    int    `json:"id"`
 	Type  string `json:"type"`
 	Force bool   `json:"force"`
+	// WinPE is the media of a WIM task that may boot from the local disk
+	// (design 0022). A Partclone task and an older server send none.
+	WinPE *winpe.Block `json:"winpe,omitempty"`
 }
 
 // Policy is the desired-state block that applies to every reboot.

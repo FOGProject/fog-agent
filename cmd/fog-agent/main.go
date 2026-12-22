@@ -43,6 +43,7 @@ import (
 	"github.com/FOGProject/fog-agent/internal/provider/update"
 	"github.com/FOGProject/fog-agent/internal/provider/wake"
 	"github.com/FOGProject/fog-agent/internal/reboot"
+	"github.com/FOGProject/fog-agent/internal/winpe"
 )
 
 // Version is stamped by the release build (-ldflags "-X main.Version=...").
@@ -666,6 +667,12 @@ func runAgentSession(ctx context.Context, f commonFlags, once *bool, st *enroll.
 			}
 		}
 		wait := 5 * time.Minute
+		// A machine back from a local WinPE boot needs the task again, to
+		// learn whether it still waits (design 0022 section 8). The
+		// revision need not have moved, so ask for the state.
+		if winpeReturned(st.Config.WinPE) {
+			st.Config.AppliedRevision = ""
+		}
 		// The poll carries what this agent applied; the server answers
 		directoryCheckChanged := false
 		// with the state only when that is not current. A build that
@@ -772,6 +779,8 @@ func runAgentSession(ctx context.Context, f commonFlags, once *bool, st *enroll.
 			// server the service name now reaches.
 			hintProfileProbe(ctx)
 		default:
+			// This answer is the later poll a staging waited for.
+			st.HoldTaskReboot = false
 			// A poll got through, so any run of refusals is over: it must
 			// not carry over toward the grace period of a later, unrelated
 			// outage.
@@ -856,7 +865,10 @@ func runAgentSession(ctx context.Context, f commonFlags, once *bool, st *enroll.
 		if *once {
 			return err
 		}
-		if directoryCheckChanged && wait > 2*time.Second {
+		// After a staging, the reboot waits for one more poll. An error
+		// keeps the normal wait, so a server that is down is not asked
+		// every two seconds.
+		if (directoryCheckChanged || (st.HoldTaskReboot && err == nil)) && wait > 2*time.Second {
 			wait = 2 * time.Second
 		}
 		// Sleep until the poll is due or a power schedule fires,
@@ -1084,6 +1096,10 @@ func reconcile(ctx context.Context, st *enroll.State, client *enroll.Client, des
 	// poll (the first phase did not finish, or its job aborted).
 	pre, post := splitBeforeSoftware(desired.Snapins)
 	var preRan, skipPost bool
+	// With task reboots off, a local WinPE staging has nothing to serve.
+	if !has(desired.Capabilities, "taskreboot") {
+		winpeSync(ctx, st, client, nil, out)
+	}
 	for _, capability := range capabilityOrder(desired) {
 		var r provider.Result
 		force := false
@@ -1107,6 +1123,11 @@ func reconcile(ctx context.Context, st *enroll.State, client *enroll.Client, des
 			// Not a provider: a waiting task is a reboot request, and
 			// a cancelled one withdraws it. The coordinator acts on it
 			// below, under the same policy as everything else.
+			// Before the test below: a machine back from a local WinPE
+			// boot clears RebootedForTask for its one PXE attempt.
+			if winpeSync(ctx, st, client, desired.Task, out) {
+				deferred = true
+			}
 			if desired.Task == nil || desired.Task.ID == st.Config.RebootedForTask {
 				st.Config.PendingReboot = reboot.Drop(st.Config.PendingReboot, reboot.SourceTask)
 				continue
@@ -1986,6 +2007,8 @@ var coordinateWindows = runtime.GOOS == "windows"
 
 var rebootUsers = reboot.LoggedIn
 var requestReboot = reboot.Execute
+var armNetboot = netboot.Arm
+var disarmNetboot = netboot.Disarm
 
 // rebootableReasons is the pending reasons the coordinator may act on, and
 // the directory-rejoin marker it loaded (nil off Windows). The coordinator
@@ -2003,12 +2026,20 @@ func rebootableReasons(st *enroll.State, windows bool) ([]reboot.Reason, *direct
 		if reason.Source == reboot.SourceDirectoryRejoin && (markerErr != nil || attempt == nil || attempt.Phase != "awaiting_reboot" || attempt.RebootRequested) {
 			continue
 		}
+		// A staging just finished: the task waits one poll.
+		if reason.Source == reboot.SourceTask && st.HoldTaskReboot {
+			continue
+		}
 		pending = append(pending, reason)
 	}
 	return pending, attempt
 }
 
 func coordinateForPlatform(ctx context.Context, st *enroll.State, client *enroll.Client, out *sayer, windows bool) error {
+	// A local WinPE removal that failed is retried every poll.
+	if windows && st.Config.WinPE != nil && st.Config.WinPE.Removing {
+		winpeDrop(st, out)
+	}
 	if len(st.Config.PendingReboot) == 0 {
 		return nil
 	}
@@ -2033,11 +2064,25 @@ func coordinateForPlatform(ctx context.Context, st *enroll.State, client *enroll
 	var armTo netboot.Option
 	arming := false
 	var findErr error
-	if hasTaskReason(pending) {
+	// A staged local WinPE replaces the network boot (design 0022): the
+	// firmware needs no network entry, and none is armed.
+	local := localBootPlan(st, pending, windows)
+	if hasTaskReason(pending) && local == nil {
 		armTo, findErr = findNetboot()
 		arming = findErr == nil
 	}
 	reasons, withheld, refusal := planReboot(pending, findErr)
+	// A task reason held for one poll stays pending.
+	if windows && st.HoldTaskReboot {
+		for _, r := range st.Config.PendingReboot {
+			if r.Source == reboot.SourceTask {
+				withheld = append(withheld, r)
+			}
+		}
+		if len(reasons) == 0 && hasTaskReason(withheld) && refusal == "" {
+			return nil
+		}
+	}
 	if refusal != "" {
 		out.say("netboot: " + refusal)
 	} else if findErr != nil && hasTaskReason(st.Config.PendingReboot) {
@@ -2105,7 +2150,21 @@ func coordinateForPlatform(ctx context.Context, st *enroll.State, client *enroll
 	// credential from the reported machine account (design 0017 section
 	// 3.2), and an hour of the old account is an hour of a second rename.
 	st.Config.FactsChecked = time.Time{}
+	// The boot this is armed in, saved with the rest: a later boot with the
+	// task still waiting means WinPE did not run. Without the id that could
+	// never be noticed, so nothing is armed.
+	var localErr error
+	if local != nil {
+		if id, err := bootID(); err != nil || id == "" {
+			localErr = errors.New("Windows did not give a boot id; check the BootId value under Session Manager\\Memory Management\\PrefetchParameters in the registry")
+		} else {
+			local.BootID = id
+		}
+	}
 	if err := st.SaveConfig(); err != nil {
+		if local != nil {
+			local.BootID = ""
+		}
 		_ = refusedDirectoryReboot(st, attempt, rejoinRebootClaimed)
 		return err
 	}
@@ -2113,8 +2172,34 @@ func coordinateForPlatform(ctx context.Context, st *enroll.State, client *enroll
 	// a BootNext left set by a reboot that was refused would send the
 	// machine to the network on whatever boot came next, for whatever
 	// reason, which is a surprise nobody asked for.
+	if local != nil {
+		err := localErr
+		if err == nil {
+			err = winpe.Arm(local, winpeSystem)
+		}
+		if err != nil {
+			// Nothing is armed, so the cleanup has nothing to disarm.
+			local.BootID = ""
+			if e := refusedDirectoryReboot(st, attempt, rejoinRebootClaimed); e != nil {
+				return e
+			}
+			st.Config.PendingReboot = append(withheld, reasons...)
+			st.Config.RebootedForTask = 0
+			// No reboot now; the next poll takes the PXE path.
+			winpeFail(st, out, local.TaskID, err)
+			_ = st.SaveConfig()
+			if _, rerr := client.Result(ctx, enroll.ResultRequest{
+				Revision: st.Config.AppliedRevision, Capability: "reboot",
+				Status: provider.StatusFailed, Detail: "local WinPE boot: " + err.Error(),
+			}); rerr != nil {
+				out.say("result: " + rerr.Error())
+			}
+			return fmt.Errorf("local WinPE boot: %w", err)
+		}
+		out.say("winpe: armed the local WinPE for one boot")
+	}
 	if arming {
-		if err := netboot.Arm(armTo); err != nil {
+		if err := armNetboot(armTo); err != nil {
 			if e := refusedDirectoryReboot(st, attempt, rejoinRebootClaimed); e != nil {
 				return e
 			}
@@ -2130,9 +2215,16 @@ func coordinateForPlatform(ctx context.Context, st *enroll.State, client *enroll
 			return e
 		}
 		if arming {
-			if derr := netboot.Disarm(); derr != nil {
+			if derr := disarmNetboot(); derr != nil {
 				out.say("netboot: could not disarm after a failed reboot: " + derr.Error())
 			}
+		}
+		if local != nil {
+			// The staging stays for the next attempt.
+			if derr := winpe.Disarm(winpeSystem); derr != nil {
+				out.say("winpe: " + derr.Error())
+			}
+			local.BootID = ""
 		}
 		st.Config.PendingReboot = append(withheld, reasons...)
 		st.Config.RebootedForTask = 0
@@ -2189,7 +2281,8 @@ func planReboot(pending []reboot.Reason, findErr error) (act, withheld []reboot.
 // coordinator's filter, then its policy.
 func updateYieldsFor(st *enroll.State) bool {
 	pending, _ := rebootableReasons(st, coordinateWindows)
-	return updateYieldsToReboot(pending, reboot.Policy{Grace: st.Config.RebootGrace})
+	return updateYieldsToReboot(pending, reboot.Policy{Grace: st.Config.RebootGrace},
+		localBootPlan(st, pending, coordinateWindows) != nil)
 }
 
 // updateYieldsToReboot reports whether the pending reasons hold an update
@@ -2204,9 +2297,9 @@ func updateYieldsFor(st *enroll.State) bool {
 // days would otherwise hold back every update, security fixes included.
 // So the gate yields only when reboot.Decide would reboot now, which is
 // what the coordinator does next in this same poll.
-func updateYieldsToReboot(pending []reboot.Reason, policy reboot.Policy) bool {
+func updateYieldsToReboot(pending []reboot.Reason, policy reboot.Policy, localBoot bool) bool {
 	act := pending
-	if hasTaskReason(pending) {
+	if hasTaskReason(pending) && !localBoot {
 		_, findErr := findNetboot()
 		act, _, _ = planReboot(pending, findErr)
 	}

@@ -1,4 +1,4 @@
-# 0021: Boot a WIM task's WinPE from the local disk
+# 0022: Boot a WIM task's WinPE from the local disk
 
 Status: design agreed 2026-12-22. Extends [0013](0013-netboot-arming.md).
 Agent half of #102. The server half is FOGProject/fogproject#3388.
@@ -64,15 +64,22 @@ approved these rules on 2026-12-22.
    of the armed file comes from the agent, not the server. The record is in
    `config.json`, in the agent's restricted state directory.
 4. **The last step before arming is a second check.** It hashes the finished
-   WIM against the record, and `boot.sdi` against the reply's value.
+   WIM against the record, and `boot.sdi` against the reply's value. It then
+   reads the BitLocker state of the volume again.
 5. **One function arms.** It takes no "verified" flag. It runs check 4 itself
    and creates the boot sequence only after the check passes. No other code
    sets a boot sequence to the FOG entry.
-6. **The files are in `<state dir>\winpe`.** SYSTEM has full control.
+6. **The files are in `winpe` under the agent's root state directory.** With
+   server credential profiles ([0021](0021-server-credential-profiles.md)) it
+   is still the root, not the profile's directory. SYSTEM has full control.
    Administrators can read. Nobody else has access. The folder is deleted and
    created again for each staging, so an older ACL or file never survives.
    It is not `%ProgramData%\FOG\winpe`, because a normal user can create a
    folder in `%ProgramData%\FOG` first and own it.
+7. **The parent folders are checked too, at staging and at arming.** The BCD
+   entry holds a path. So the agent refuses when an account other than SYSTEM,
+   Administrators or TrustedInstaller owns a parent folder, or can delete,
+   rename or change the rights of one.
 
 What these rules do not cover:
 
@@ -93,9 +100,14 @@ logs the reason once per task.
 - The task block carries a valid `winpe`. The server sends it only when a
   complete media has "Use for WIM imaging", the server has an https address
   with a pin, and the task is one WinPE can run.
+- No plugin chooses the storage node for the host (the Location plugin does),
+  and the host's primary MAC is not set to ignore imaging. The server leaves
+  `winpe` out in both cases.
 - The machine is x64 Windows on x64 hardware.
-- The system volume has no BitLocker protection. The staged files are on that
-  volume, and Boot Manager reads them before Windows starts.
+- The volume with the staged files is not encrypted by BitLocker. Boot Manager
+  reads them before Windows starts. A suspended volume, an encrypted volume
+  with no protector yet (Windows 11 device encryption) and a state that
+  cannot be read all count as encrypted.
 - The volume has free space for twice the WIM plus 2 GiB.
 - Local boot has not already failed for this task.
 
@@ -117,7 +129,12 @@ signed in. The reboot itself still waits for the 0001 section 6 policy.
 The whole step has a 45 minute limit. After staging the agent polls again
 before it arms, so a task that was canceled during the download is not booted.
 
-`fog.ini` holds `web`, `pin` and `protocol` from `config`, plus two lines:
+When a later reply for the same task carries a different `winpe`, the agent
+deletes the staging and stages again. An old staging is never armed after the
+server changed the media, the script or the pin.
+
+`fog.ini` has a `[fog]` section with `web`, `pin` and `protocol` from
+`config`, plus two lines:
 
 - `ip=` is the server address the agent is connected to. WinPE uses it when it
   cannot resolve the name in `web`. The pin authenticates the server.
@@ -133,6 +150,7 @@ The agent makes two BCD objects under GUIDs that Windows assigns:
 - an OS loader object with `device` and `osdevice` set to the ramdisk,
   `winpe yes`, `detecthal yes`, and `winload.efi` or `winload.exe`
 
+It makes them at the end of staging, so arming only sets the boot sequence.
 It does not use the shared `{ramdiskoptions}` object, because another tool can
 own it. It does not add an entry to the boot menu. It saves both GUIDs before
 it uses them, so a crash leaves nothing it cannot find again.
@@ -155,9 +173,18 @@ If the reboot request is refused, the agent removes both boot sequences.
 |---|---|
 | A download, hash, DISM or space failure | Delete the staging, mark local boot failed for this task, use PXE |
 | Check 4 fails at arming | The same. The reboot does not happen in that poll. The next poll takes the PXE path |
-| WinPE does not start | Windows starts on the next boot. The task is still queued. The agent marks local boot failed for this task and makes **one** PXE attempt |
+| WinPE does not start, or the script stops before its check-in | The machine returns to Windows. The task is still queued. The agent marks local boot failed for this task and makes **one** PXE attempt |
+| The server stops sending `winpe` after the agent armed | The agent disarms and removes the staging. If the task still waits, PXE gets its one attempt |
+| The boot id cannot be read at arming | The agent does not arm, because it could not tell later that the boot failed. PXE |
+| An old staging cannot be deleted | It can no longer be armed. The task uses PXE, and the agent tries the removal again on later polls |
 | The PXE attempt also returns to Windows | Nothing more. One reboot per task and path, as `protocol-v1.md` says |
 | No network boot entry and a good staging | The task boots locally. 0013 withholds a task only when PXE is the path it needs |
+
+A boot sequence can outlive its task: a network-first BIOS machine goes to PXE
+and Boot Manager never reads it. The next disk boot then starts WinPE with no
+task. With `boot=local` and no check-in yet, the script waits 30 seconds and
+reboots, so the machine returns to Windows. Nothing is written to a disk
+before the check-in.
 
 The agent tells "came back" from "did not reboot yet" with the boot id
 (`internal/boot`), not with a clock.
@@ -166,8 +193,12 @@ The agent tells "came back" from "did not reboot yet" with the boot id
 
 The agent removes the BCD objects, the folder and the record when the task is
 gone, is another task, no longer carries `winpe`, or fails locally. It
-discards a leftover DISM mount first. A failed removal is logged and tried
+clears the boot sequences first if it had armed, and discards a leftover DISM
+mount. A failed removal is logged and tried
 again on the next poll.
+
+When `config.json` is lost, the record of the two GUIDs is lost too. The BCD
+objects then stay. They are not in the boot menu and nothing selects them.
 
 A deploy replaces the disk, so nothing is left to clean. A capture runs from
 RAM. The FOG script excludes `\ProgramData\FOG\agent\winpe` from the image.
@@ -200,5 +231,5 @@ The lab proof comes before the merge, on a temporary Windows VM:
 | 2 | The agent adds the FOG files to its own copy of the WIM | Tom, 2026-12-22. A server-built WIM needs `wimlib` on every server and a rebuild after each script or certificate change |
 | 3 | `BootNext` points at Windows Boot Manager on UEFI | A network-first machine would never use the staged WinPE |
 | 4 | One PXE attempt after a failed local boot | The once-per-task rule would otherwise end the task with no PXE attempt |
-| 5 | BitLocker on the system volume means PXE | Boot Manager would have to unlock the volume for a changed boot |
+| 5 | BitLocker on the volume with the staged files means PXE | Boot Manager would have to unlock the volume for a changed boot |
 | 6 | Administrators read, SYSTEM writes | The staged file runs with full control of the machine |
