@@ -73,8 +73,6 @@ type Record struct {
 	BootID string `json:"boot_id,omitempty"`
 	// Removing is a removal that failed and is still owed.
 	Removing bool `json:"removing,omitempty"`
-	// LocalFailedTask is the task that uses PXE from now on.
-	LocalFailedTask int `json:"local_failed_task,omitempty"`
 }
 
 // FolderName is the folder inside the root state directory that holds every

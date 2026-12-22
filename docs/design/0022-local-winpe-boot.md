@@ -108,6 +108,8 @@ logs the reason once per task.
 - The task block carries a valid `winpe`. The server sends it only when a
   complete media has "Use for WIM imaging", the server has an https address
   with a pin, and the task is one WinPE can run.
+- The task has not checked in to run. The server leaves `winpe` out for a task
+  in progress: its WinPE or FOS may have changed the disk already.
 - At least one storage node of the image can serve the task over HTTPS, and
   the host's primary MAC is not set to ignore imaging. Otherwise the server
   leaves `winpe` out.
@@ -191,8 +193,13 @@ agent keeps the boot id in the record, so the next cleanup tries again.
 | The boot id cannot be read at arming | The agent does not arm, because it could not tell later that the boot failed. PXE |
 | An old staging cannot be deleted | It can no longer be armed. The task uses PXE, and the agent tries the removal again on later polls |
 | The PXE attempt also returns to Windows | Nothing more. One reboot per task and path, as `protocol-v1.md` says |
-| The first poll of a task has no `winpe`, and a later one has it, for example when the server finishes the check of a new capture | The task uses its PXE attempt at once. When `winpe` appears and Windows runs again, the task gets its one local attempt, and one more PXE attempt if that fails |
+| The first poll of a task has no `winpe`, and a later one has it, for example when the server finishes the check of a new capture | The task uses its PXE attempt at once. When `winpe` appears, the task gets its one local attempt, and one more PXE attempt if that fails |
 | No network boot entry and a good staging | The task boots locally. 0013 withholds a task only when PXE is the path it needs |
+
+Both limits are one saved task id each, `rebooted_for_task` and
+`local_boot_task`. Only another task replaces them. So a poll without the task,
+or a `winpe` that comes and goes, gives no extra reboot. A task never gets more
+than three: PXE, local, PXE.
 
 A boot sequence can outlive its task: a network-first BIOS machine goes to PXE
 and Boot Manager never reads it. The next disk boot then starts WinPE with no

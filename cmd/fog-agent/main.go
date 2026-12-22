@@ -1128,7 +1128,7 @@ func reconcile(ctx context.Context, st *enroll.State, client *enroll.Client, des
 			if winpeSync(ctx, st, client, desired.Task, out) {
 				deferred = true
 			}
-			if desired.Task == nil || desired.Task.ID == st.Config.RebootedForTask {
+			if desired.Task == nil || taskRebootDone(st, desired.Task.ID) {
 				st.Config.PendingReboot = reboot.Drop(st.Config.PendingReboot, reboot.SourceTask)
 				continue
 			}
@@ -2154,18 +2154,20 @@ func coordinateForPlatform(ctx context.Context, st *enroll.State, client *enroll
 	// task still waiting means WinPE did not run. Without the id that could
 	// never be noticed, so nothing is armed.
 	var localErr error
-	oldBootID := ""
+	oldBootID, oldLocalTask := "", st.Config.LocalBootTask
 	if local != nil {
 		oldBootID = local.BootID
 		if id, err := bootID(); err != nil || id == "" {
 			localErr = errors.New("Windows did not give a boot id; check the BootId value under Session Manager\\Memory Management\\PrefetchParameters in the registry")
 		} else {
 			local.BootID = id
+			st.Config.LocalBootTask = local.TaskID
 		}
 	}
 	if err := st.SaveConfig(); err != nil {
 		if local != nil {
 			local.BootID = oldBootID
+			st.Config.LocalBootTask = oldLocalTask
 		}
 		_ = refusedDirectoryReboot(st, attempt, rejoinRebootClaimed)
 		return err
@@ -2228,6 +2230,7 @@ func coordinateForPlatform(ctx context.Context, st *enroll.State, client *enroll
 				out.say("winpe: " + derr.Error())
 			} else {
 				local.BootID = ""
+				st.Config.LocalBootTask = oldLocalTask
 			}
 		}
 		st.Config.PendingReboot = append(withheld, reasons...)

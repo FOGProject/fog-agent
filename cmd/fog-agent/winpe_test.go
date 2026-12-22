@@ -387,7 +387,7 @@ func TestAChangedStagingIsRefusedAndTheNextPollUsesPXE(t *testing.T) {
 			if r.reboots != 0 || r.netArms != 0 {
 				t.Fatalf("reboots=%d netArms=%d, want neither in the refusing poll", r.reboots, r.netArms)
 			}
-			if rec := r.st.Config.WinPE; rec == nil || rec.LocalFailedTask != 41 || rec.Folder != "" {
+			if rec := r.st.Config.WinPE; rec != nil || r.st.Config.LocalBootTask != 41 {
 				t.Fatalf("record = %+v, want only the failed task", rec)
 			}
 			if last := r.results[len(r.results)-1]; last.Capability != "reboot" || last.Status != "failed" {
@@ -415,7 +415,7 @@ func TestBitLockerAfterStagingIsRefusedAtArming(t *testing.T) {
 			if r.reboots != 0 || r.netArms != 0 {
 				t.Fatalf("reboots=%d netArms=%d, want neither in the refusing poll", r.reboots, r.netArms)
 			}
-			if rec := r.st.Config.WinPE; rec == nil || rec.LocalFailedTask != 41 || rec.Folder != "" {
+			if rec := r.st.Config.WinPE; rec != nil || r.st.Config.LocalBootTask != 41 {
 				t.Fatalf("record = %+v, want only the failed task", rec)
 			}
 			r.wantPXE()
@@ -482,7 +482,7 @@ func TestAFailedRemovalBeforeARestageUsesPXE(t *testing.T) {
 	r.reconcile(r.task(r.block()))
 	r.coordinate()
 	rec := r.st.Config.WinPE
-	if rec == nil || !rec.Removing || rec.Staged || rec.LocalFailedTask != 41 {
+	if rec == nil || !rec.Removing || rec.Staged || r.st.Config.LocalBootTask != 41 {
 		t.Fatalf("record = %+v, want a failed local boot with the removal owed", rec)
 	}
 	if r.netArms != 1 || r.reboots != 1 || len(bootSequences(r.win.bcd)) != 0 {
@@ -490,7 +490,7 @@ func TestAFailedRemovalBeforeARestageUsesPXE(t *testing.T) {
 	}
 	r.win.failDelete = false
 	r.laterPoll()
-	if rec = r.st.Config.WinPE; rec == nil || rec.Folder != "" || rec.Removing || len(r.win.objects) != 0 {
+	if rec = r.st.Config.WinPE; rec != nil || len(r.win.objects) != 0 {
 		t.Fatalf("the removal was not retried: record=%+v objects=%q", rec, r.win.objects)
 	}
 }
@@ -548,6 +548,63 @@ func TestABlockThatAppearsAfterThePXEAttemptGetsOneLocalAttempt(t *testing.T) {
 		poll(r, block)
 		if r.reboots != 1 || r.netArms != 1 {
 			t.Fatalf("reboots=%d netArms=%d, want no second PXE attempt", r.reboots, r.netArms)
+		}
+	})
+	t.Run("a block that goes before it is armed gives nothing more", func(t *testing.T) {
+		r := newWinPERig(t)
+		r.afterPXE()
+		for range 5 {
+			r.reconcile(r.task(r.block()))
+			r.coordinate()
+			poll(r, nil)
+			r.nextBoot(r.boot + "x")
+		}
+		if r.reboots != 1 || r.netArms != 1 {
+			t.Fatalf("reboots=%d netArms=%d, want only the first PXE attempt", r.reboots, r.netArms)
+		}
+	})
+	t.Run("a poll without the task gives nothing more", func(t *testing.T) {
+		r := newWinPERig(t)
+		r.afterPXE()
+		for range 5 {
+			poll(r, r.block())
+			r.nextBoot(r.boot + "x")
+			poll(r, r.block())
+			r.nextBoot(r.boot + "x")
+			r.reconcile(nil)
+			r.coordinate()
+		}
+		if r.reboots != 3 || r.netArms != 2 {
+			t.Fatalf("reboots=%d netArms=%d, want PXE, local, PXE and no more", r.reboots, r.netArms)
+		}
+	})
+	t.Run("a task that goes while armed", func(t *testing.T) {
+		r := newWinPERig(t)
+		r.afterPXE()
+		for range 5 {
+			poll(r, r.block())
+			r.reconcile(nil)
+			r.coordinate()
+			r.nextBoot(r.boot + "x")
+		}
+		if r.reboots != 3 || r.netArms != 2 {
+			t.Fatalf("reboots=%d netArms=%d, want PXE, local, PXE and no more", r.reboots, r.netArms)
+		}
+	})
+	t.Run("a service stop during the staging", func(t *testing.T) {
+		r := newWinPERig(t)
+		r.afterPXE()
+		ctx, cancel := context.WithCancel(context.Background())
+		r.onGet = cancel
+		desired := &enroll.DesiredState{Revision: "rev", Capabilities: []string{"taskreboot"}, Task: r.task(r.block())}
+		_ = reconcile(ctx, r.st, r.client, desired, r.out)
+		r.onGet = nil
+		if rec := r.st.Config.WinPE; rec == nil || rec.Staged {
+			t.Fatalf("record = %+v, want an unfinished staging", rec)
+		}
+		poll(r, r.block())
+		if r.reboots != 2 || r.netArms != 1 || len(r.win.sequences) != 2 {
+			t.Fatalf("reboots=%d netArms=%d sequences=%v, want the local boot", r.reboots, r.netArms, r.win.sequences)
 		}
 	})
 	t.Run("a block that comes and goes ends", func(t *testing.T) {
@@ -624,7 +681,7 @@ func TestNothingIsArmedWithoutABootID(t *testing.T) {
 			if s := bootSequences(r.win.bcd); len(s) != 0 || r.reboots != 0 {
 				t.Fatalf("armed with no boot id: %q reboots=%d", s, r.reboots)
 			}
-			if rec := r.st.Config.WinPE; rec == nil || rec.LocalFailedTask != 41 || rec.Folder != "" {
+			if rec := r.st.Config.WinPE; rec != nil || r.st.Config.LocalBootTask != 41 {
 				t.Fatalf("record = %+v", rec)
 			}
 			r.wantPXE()
@@ -703,9 +760,8 @@ func TestARetriedRemovalKeepsTheArmedPXEBoot(t *testing.T) {
 	if got := r.win.sequences["{fwbootmgr}"]; got != network {
 		t.Fatalf("the firmware one-time boot is %q, want the PXE entry kept", got)
 	}
-	// Only the note that this task had its local attempt is left.
 	rec := r.st.Config.WinPE
-	if got := r.win.sequences["{bootmgr}"]; got != "" || rec == nil || *rec != (winpe.Record{LocalFailedTask: 41}) {
+	if got := r.win.sequences["{bootmgr}"]; got != "" || rec != nil {
 		t.Fatalf("the local boot was not removed: sequence=%q record=%+v", got, rec)
 	}
 }
@@ -944,7 +1000,7 @@ func TestEveryDownloadIsChecked(t *testing.T) {
 				if len(r.win.dism) != 0 {
 					t.Fatalf("DISM ran on an unchecked file: %q", r.win.dism)
 				}
-				if rec := r.st.Config.WinPE; rec == nil || rec.LocalFailedTask != 41 {
+				if rec := r.st.Config.WinPE; rec != nil || r.st.Config.LocalBootTask != 41 {
 					t.Fatalf("record = %+v", rec)
 				}
 			})
@@ -1044,7 +1100,7 @@ func TestABadDownloadMountsNothingAndUsesPXE(t *testing.T) {
 			if len(r.win.dism) != 0 {
 				t.Fatalf("DISM ran on an unchecked file: %q", r.win.dism)
 			}
-			if rec := r.st.Config.WinPE; rec == nil || rec.LocalFailedTask != 41 {
+			if rec := r.st.Config.WinPE; rec != nil || r.st.Config.LocalBootTask != 41 {
 				t.Fatalf("record = %+v", rec)
 			}
 			if _, err := os.Stat(filepath.Join(r.st.Dir, "winpe", "default")); !os.IsNotExist(err) {
@@ -1199,7 +1255,7 @@ func TestAMachineBackFromWinPEMakesOnePXEAttempt(t *testing.T) {
 	if r.netArms != 1 || r.reboots != 2 {
 		t.Fatalf("netArms=%d reboots=%d, want one PXE attempt", r.netArms, r.reboots)
 	}
-	if rec := r.st.Config.WinPE; rec == nil || rec.LocalFailedTask != 41 || rec.Folder != "" || len(r.win.objects) != 0 {
+	if rec := r.st.Config.WinPE; rec != nil || r.st.Config.LocalBootTask != 41 || len(r.win.objects) != 0 {
 		t.Fatalf("not cleaned up: record=%+v objects=%q", rec, r.win.objects)
 	}
 
@@ -1264,7 +1320,7 @@ func TestAServiceStopDuringStagingTriesAgain(t *testing.T) {
 	if r.st.Config.AppliedRevision != "" {
 		t.Error("the revision was marked applied")
 	}
-	if rec := r.st.Config.WinPE; rec == nil || rec.LocalFailedTask != 0 || rec.Staged {
+	if rec := r.st.Config.WinPE; rec == nil || r.st.Config.LocalBootTask != 0 || rec.Staged {
 		t.Errorf("record = %+v, want an unfinished staging", rec)
 	}
 	r.onGet = nil
