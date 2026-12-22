@@ -2233,6 +2233,13 @@ func coordinateForPlatform(ctx context.Context, st *enroll.State, client *enroll
 		st.Config.PendingReboot = append(withheld, reasons...)
 		st.Config.RebootedForTask = 0
 		_ = st.SaveConfig()
+		// The server was told "applied" before the request. Correct it.
+		if _, rerr := client.Result(ctx, enroll.ResultRequest{
+			Revision: st.Config.AppliedRevision, Capability: "reboot",
+			Status: provider.StatusFailed, Detail: "the system refused the " + d.Mode + ": " + err.Error(),
+		}); rerr != nil {
+			out.say("result: " + rerr.Error())
+		}
 		return err
 	}
 	return nil

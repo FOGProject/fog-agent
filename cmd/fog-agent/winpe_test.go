@@ -1166,6 +1166,9 @@ func TestARefusedRebootDisarmsAndACanceledTaskIsCleanedUp(t *testing.T) {
 	if rec == nil || !rec.Staged || rec.BootID != "" || r.st.Config.RebootedForTask != 0 {
 		t.Fatalf("the staging was not kept for another try: %+v", rec)
 	}
+	if last := r.results[len(r.results)-1]; last.Capability != "reboot" || last.Status != "failed" || !strings.Contains(last.Detail, "refused") {
+		t.Fatalf("last result = %+v, want the refused reboot reported as failed", last)
+	}
 
 	folder := rec.Folder
 	r.win.failDelete = true
