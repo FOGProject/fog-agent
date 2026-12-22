@@ -16,10 +16,10 @@ import (
 var winpeSystem = winpe.OS()
 
 // winpeReturned says whether the machine has booted since the local WinPE
-// was armed. An unknown boot id says nothing. A record already failed for
-// its task, still here because its removal failed, is not news again.
+// was armed. An unknown boot id says nothing. A record whose removal is still
+// owed is not news again: its task already got the one PXE attempt.
 func winpeReturned(rec *winpe.Record) bool {
-	if rec == nil || rec.BootID == "" || rec.LocalFailedTask == rec.TaskID {
+	if rec == nil || rec.BootID == "" || rec.Removing {
 		return false
 	}
 	id, err := bootID()
@@ -119,19 +119,24 @@ func winpeSync(ctx context.Context, st *enroll.State, client *enroll.Client, tas
 		}
 	}
 
-	// The root state directory, never a credential profile's own: the
-	// capture script excludes that one path.
+	// Under the root state directory, never a credential profile's own: the
+	// capture script excludes that one path. Each profile has its own folder
+	// in it, so no server's staging replaces a file another one armed.
 	dir, err := filepath.Abs(st.DeviceDir())
 	if err != nil {
 		winpeFail(st, out, id, errors.New("the state directory has no full path; check the --dir setting"))
 		return false
 	}
-	folder := filepath.Join(dir, winpe.FolderName)
+	profile := "default"
+	if st.Dir != st.DeviceDir() {
+		profile = filepath.Base(st.Dir)
+	}
+	folder := filepath.Join(dir, winpe.FolderName, profile)
 	// No task reboot in this poll: the next one shows whether the task was
 	// canceled while the media downloaded. Held from here, so a service stop
 	// during the checks does not reboot through PXE either.
 	st.HoldTaskReboot = true
-	if err := winpe.Preflight(ctx, task.WinPE, folder, winpeSystem); err != nil {
+	if err := winpe.Preflight(ctx, task.WinPE, dir, winpeSystem); err != nil {
 		if ctx.Err() != nil {
 			return true
 		}

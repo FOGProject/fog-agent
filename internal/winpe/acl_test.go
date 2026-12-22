@@ -1,6 +1,9 @@
 package winpe
 
-import "testing"
+import (
+	"path/filepath"
+	"testing"
+)
 
 func TestAceRefuses(t *testing.T) {
 	const (
@@ -31,5 +34,40 @@ func TestAceRefuses(t *testing.T) {
 		if got := aceRefuses(c.ace); got != c.want {
 			t.Errorf("%s: refuses = %t, want %t", c.name, got, c.want)
 		}
+	}
+}
+
+// oneFolder is a System that only answers Security.
+type oneFolder struct {
+	System
+	bad string
+	ace ACE
+}
+
+func (o oneFolder) Security(path string) (Security, error) {
+	s := Security{Owner: "S-1-5-18"}
+	if path == o.bad {
+		s.ACEs = []ACE{o.ace}
+	}
+	return s, nil
+}
+
+// Authenticated Users have Modify, so DELETE, on a newly formatted volume.
+func TestDeleteOnTheVolumeRootIsHarmless(t *testing.T) {
+	const modify = 0x001301bf
+	parent := t.TempDir()
+	root := parent
+	for root != filepath.Dir(root) {
+		root = filepath.Dir(root)
+	}
+	folder := filepath.Join(parent, "winpe")
+	if err := trustedParents(folder, oneFolder{bad: root, ace: ACE{SID: "S-1-5-11", Mask: modify}}); err != nil {
+		t.Errorf("Modify on the root: %v", err)
+	}
+	if trustedParents(folder, oneFolder{bad: root, ace: ACE{SID: "S-1-5-11", Mask: modify | 0x00040000}}) == nil {
+		t.Error("WRITE_DAC on the root passed")
+	}
+	if trustedParents(folder, oneFolder{bad: parent, ace: ACE{SID: "S-1-5-11", Mask: modify}}) == nil {
+		t.Error("Modify on a parent folder passed")
 	}
 }

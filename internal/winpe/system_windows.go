@@ -53,9 +53,25 @@ func (windowsSystem) BCDEdit(ctx context.Context, args ...string) ([]byte, error
 	return run(ctx, "bcdedit.exe", args...)
 }
 
-// Security reads the owner and every access entry of path.
+// Security reads the owner and every access entry of path. It opens a link
+// itself: a read by name would answer for the folder it points to.
 func (windowsSystem) Security(path string) (Security, error) {
-	sd, err := windows.GetNamedSecurityInfo(path, windows.SE_FILE_OBJECT,
+	p, err := windows.UTF16PtrFromString(path)
+	if err != nil {
+		return Security{}, err
+	}
+	h, err := windows.CreateFile(p, windows.READ_CONTROL|windows.FILE_READ_ATTRIBUTES,
+		windows.FILE_SHARE_READ|windows.FILE_SHARE_WRITE|windows.FILE_SHARE_DELETE, nil, windows.OPEN_EXISTING,
+		windows.FILE_FLAG_BACKUP_SEMANTICS|windows.FILE_FLAG_OPEN_REPARSE_POINT, 0)
+	if err != nil {
+		return Security{}, err
+	}
+	defer windows.CloseHandle(h)
+	var info windows.ByHandleFileInformation
+	if err := windows.GetFileInformationByHandle(h, &info); err != nil {
+		return Security{}, err
+	}
+	sd, err := windows.GetSecurityInfo(h, windows.SE_FILE_OBJECT,
 		windows.OWNER_SECURITY_INFORMATION|windows.DACL_SECURITY_INFORMATION)
 	if err != nil {
 		return Security{}, err
@@ -68,7 +84,7 @@ func (windowsSystem) Security(path string) (Security, error) {
 	if err != nil || dacl == nil {
 		return Security{}, errors.New("no readable access list")
 	}
-	s := Security{Owner: owner.String()}
+	s := Security{Owner: owner.String(), Link: info.FileAttributes&windows.FILE_ATTRIBUTE_REPARSE_POINT != 0}
 	for i := range uint32(dacl.AceCount) {
 		var ace *windows.ACCESS_ALLOWED_ACE
 		if err := windows.GetAce(dacl, i, &ace); err != nil {

@@ -77,8 +77,8 @@ type Record struct {
 	LocalFailedTask int `json:"local_failed_task,omitempty"`
 }
 
-// FolderName is the staging folder inside the root state directory. The FOG
-// capture script excludes this one path from an image.
+// FolderName is the folder inside the root state directory that holds every
+// staging. The FOG capture script excludes this one path from an image.
 const FolderName = "winpe"
 
 var errFirmware = errors.New("Windows did not say whether this machine boots UEFI or BIOS; check BIOS Mode in msinfo32")
@@ -104,8 +104,9 @@ const (
 )
 
 // Preflight is the conditions of design 0022 section 5 that the media and
-// the machine decide, for a staging in folder. Any error means PXE.
-func Preflight(ctx context.Context, b *Block, folder string, sys System) error {
+// the machine decide, for a staging under the root state directory dir. Any
+// error means PXE.
+func Preflight(ctx context.Context, b *Block, dir string, sys System) error {
 	if err := b.Validate(); err != nil {
 		return err
 	}
@@ -119,11 +120,10 @@ func Preflight(ctx context.Context, b *Block, folder string, sys System) error {
 	if _, err := sys.UEFI(); err != nil {
 		return errFirmware
 	}
-	if err := trustedParents(folder, sys); err != nil {
+	// FolderName itself may not exist yet; Arm checks it too.
+	if err := trustedParents(filepath.Join(dir, FolderName), sys); err != nil {
 		return err
 	}
-	// The folder itself may not exist yet.
-	dir := filepath.Dir(folder)
 	drive, _, err := sys.VolumeOf(dir)
 	if err != nil {
 		return errors.New("the agent's state directory is not on a lettered volume; check the --dir setting")
@@ -161,7 +161,7 @@ func Stage(ctx context.Context, rec *Record, f Fetcher, sys System, save func() 
 	if err := os.RemoveAll(rec.Folder); err != nil {
 		return fmt.Errorf("the old staging could not be deleted; check %s", rec.Folder)
 	}
-	if err := os.Mkdir(rec.Folder, 0o700); err != nil {
+	if err := os.MkdirAll(rec.Folder, 0o700); err != nil {
 		return fmt.Errorf("the staging folder could not be created; check %s", rec.Folder)
 	}
 	if err := sys.Restrict(rec.Folder); err != nil {

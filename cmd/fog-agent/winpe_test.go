@@ -1,6 +1,7 @@
 package main
 
 import (
+	"bytes"
 	"context"
 	"crypto/sha256"
 	"encoding/base64"
@@ -161,6 +162,9 @@ func (f *fakeWindows) BCDEdit(_ context.Context, args ...string) ([]byte, error)
 		}
 		delete(f.sequences, args[1])
 	case "/enum":
+		if args[1] == "{fwbootmgr}" && !f.uefi {
+			return nil, errors.New("exit status 1")
+		}
 		if args[1] == "all" {
 			return []byte(strings.Join(f.objects, "\n")), nil
 		}
@@ -172,10 +176,10 @@ func (f *fakeWindows) BCDEdit(_ context.Context, args ...string) ([]byte, error)
 	return nil, nil
 }
 
-// bootSequences are the bcdedit calls that touch a boot sequence.
+// bootSequences are the bcdedit calls that set a boot sequence.
 func bootSequences(calls []string) (out []string) {
 	for _, c := range calls {
-		if strings.Contains(c, "bootsequence") {
+		if strings.Contains(c, "bootsequence") && !strings.HasPrefix(c, "/deletevalue ") {
 			out = append(out, c)
 		}
 	}
@@ -645,6 +649,67 @@ func TestARetriedRemovalKeepsTheArmedPXEBoot(t *testing.T) {
 	}
 }
 
+// The PXE attempt also came back, and the old removal is still owed. That is
+// not a second failed local boot.
+func TestAnOwedRemovalDoesNotRepeatThePXEAttempt(t *testing.T) {
+	r := newWinPERig(t)
+	r.armed()
+	r.win.failDisarm = true
+	r.reconcile(r.task(nil))
+	r.coordinate()
+	r.boot = "8"
+	for range 3 {
+		r.reconcile(r.task(nil))
+		r.coordinate()
+	}
+	if r.netArms != 1 || r.reboots != 2 {
+		t.Fatalf("netArms=%d reboots=%d, want one PXE attempt", r.netArms, r.reboots)
+	}
+}
+
+// A one-time boot that could not be taken back stays on record, so a later
+// cleanup takes it back.
+func TestAFailedDisarmIsRetriedByTheCleanup(t *testing.T) {
+	for name, fail := range map[string]func(*winpeRig){
+		"the reboot was refused": func(r *winpeRig) { r.rebootErr = errors.New("refused") },
+		"only half was armed":    func(r *winpeRig) { r.win.failFirmwareSet = true },
+	} {
+		t.Run(name, func(t *testing.T) {
+			r := newWinPERig(t)
+			r.stage(r.block())
+			fail(r)
+			r.win.failDisarm = true
+			r.laterPoll()
+			if r.win.sequences["{bootmgr}"] == "" {
+				t.Fatal("the rig disarmed, so this proves nothing")
+			}
+			r.win.failDisarm = false
+			r.reconcile(nil)
+			r.coordinate()
+			if len(r.win.sequences) != 0 || r.st.Config.WinPE != nil {
+				t.Fatalf("sequences=%v record=%+v, want both gone", r.win.sequences, r.st.Config.WinPE)
+			}
+		})
+	}
+}
+
+// BIOS has no {fwbootmgr}, so bcdedit fails on it. That must not keep the
+// removal owed for ever.
+func TestAnArmedBIOSStagingIsRemoved(t *testing.T) {
+	r := newWinPERig(t)
+	r.win.uefi = false
+	r.stage(r.block())
+	r.laterPoll()
+	if r.win.sequences["{bootmgr}"] == "" || r.reboots != 1 {
+		t.Fatalf("not armed: %v reboots=%d", r.win.sequences, r.reboots)
+	}
+	r.reconcile(nil)
+	r.coordinate()
+	if len(r.win.sequences) != 0 || r.st.Config.WinPE != nil {
+		t.Fatalf("sequences=%v record=%+v, want both gone", r.win.sequences, r.st.Config.WinPE)
+	}
+}
+
 // The capture script excludes <root state dir>\winpe, so a credential
 // profile stages there too.
 func TestAProfileStagesInTheRootStateDirectory(t *testing.T) {
@@ -657,13 +722,27 @@ func TestAProfileStagesInTheRootStateDirectory(t *testing.T) {
 	if err := root.EnableProfiles(context.Background(), ""); err != nil {
 		t.Fatal(err)
 	}
-	r.st = openTestProfile(t, root, strings.Repeat("a", 64))
+	pin := strings.Repeat("a", 64)
+	r.st = openTestProfile(t, root, pin)
 	if r.st.Dir == root.Dir {
 		t.Fatal("not a profile of its own")
 	}
 	r.stage(r.block())
-	if got, want := r.st.Config.WinPE.Folder, filepath.Join(root.Dir, "winpe"); got != want {
+	if got, want := r.st.Config.WinPE.Folder, filepath.Join(root.Dir, "winpe", pin); got != want {
 		t.Fatalf("folder = %q, want %q", got, want)
+	}
+
+	// The other server's staging must not replace what this one armed.
+	armed := filepath.Join(r.st.Config.WinPE.Folder, "boot.wim")
+	before, err := os.ReadFile(armed)
+	if err != nil {
+		t.Fatal(err)
+	}
+	r.st = root
+	r.files["service/ipxe/winpe/1/boot.wim"] = append(r.files["service/ipxe/winpe/1/boot.wim"], "of server B"...)
+	r.stage(r.block())
+	if after, err := os.ReadFile(armed); err != nil || !bytes.Equal(before, after) {
+		t.Fatalf("the first profile's boot.wim changed: %v", err)
 	}
 }
 
@@ -679,6 +758,13 @@ func TestAReplaceableParentFolderRefuses(t *testing.T) {
 	for name, bad := range map[string]func(r *winpeRig) func(string) winpe.Security{
 		"owned by a user": func(*winpeRig) func(string) winpe.Security {
 			return func(string) winpe.Security { return winpe.Security{Owner: users} }
+		},
+		"a parent is a link": func(*winpeRig) func(string) winpe.Security {
+			return func(path string) winpe.Security {
+				s := normal(path)
+				s.Link = path != filepath.Dir(path)
+				return s
+			}
 		},
 		"the volume root lets Users delete children": func(*winpeRig) func(string) winpe.Security {
 			return func(path string) winpe.Security {
@@ -733,7 +819,7 @@ func TestAServiceStopDuringTheChecksDoesNotRebootThroughPXE(t *testing.T) {
 func TestStagingStartsWithAnEmptyRestrictedFolder(t *testing.T) {
 	r := newWinPERig(t)
 	binary.LittleEndian.PutUint32(r.files["service/ipxe/winpe/1/boot.wim"][0x78:], 3)
-	stray := filepath.Join(r.st.Dir, "winpe", "planted.dll")
+	stray := filepath.Join(r.st.Dir, "winpe", "default", "planted.dll")
 	if err := os.MkdirAll(filepath.Dir(stray), 0o700); err != nil {
 		t.Fatal(err)
 	}
@@ -793,7 +879,7 @@ func TestAFailedDISMStepDiscardsTheMount(t *testing.T) {
 		t.Run(step, func(t *testing.T) {
 			r := newWinPERig(t)
 			r.win.failDISM = step
-			rec := &winpe.Record{TaskID: 41, Block: r.block(), Folder: filepath.Join(r.st.Dir, "winpe")}
+			rec := &winpe.Record{TaskID: 41, Block: r.block(), Folder: filepath.Join(r.st.Dir, "winpe", "default")}
 			if err := winpe.Stage(context.Background(), rec, r.client, r.win, func() error { return nil }); err == nil {
 				t.Fatal("staged although DISM failed")
 			}
@@ -881,7 +967,7 @@ func TestABadDownloadMountsNothingAndUsesPXE(t *testing.T) {
 			if rec := r.st.Config.WinPE; rec == nil || rec.LocalFailedTask != 41 {
 				t.Fatalf("record = %+v", rec)
 			}
-			if _, err := os.Stat(filepath.Join(r.st.Dir, "winpe")); !os.IsNotExist(err) {
+			if _, err := os.Stat(filepath.Join(r.st.Dir, "winpe", "default")); !os.IsNotExist(err) {
 				t.Fatalf("the staging folder is still there: %v", err)
 			}
 			r.wantPXE()
@@ -1051,7 +1137,7 @@ func TestARefusedRebootDisarmsAndACanceledTaskIsCleanedUp(t *testing.T) {
 	r.stage(r.block())
 	r.rebootErr = errors.New("refused")
 	r.laterPoll()
-	got := bootSequences(r.win.bcd)
+	got := r.win.bcd
 	for _, want := range []string{"/deletevalue {bootmgr} bootsequence", "/deletevalue {fwbootmgr} bootsequence"} {
 		if !slices.Contains(got, want) {
 			t.Errorf("not disarmed: %q lacks %q", got, want)

@@ -53,7 +53,10 @@ and uses PXE, when any of these is wrong:
 ## 4. Trust
 
 A staged WIM runs with full control of the machine at the next boot. Tom
-approved these rules on 2026-12-22.
+approved the approach on 2026-12-22: the hashes come from the task reply, only
+SYSTEM can write the files, the check runs immediately before arming, and the
+agent may change its own copy of the WIM. The review of the code added the
+BitLocker check in rule 4, the folder names in rule 6, and rule 7.
 
 1. **Hashes and config come only from the task reply.** That channel is
    authenticated and pinned. The file download never supplies a hash.
@@ -69,9 +72,11 @@ approved these rules on 2026-12-22.
 5. **One function arms.** It takes no "verified" flag. It runs check 4 itself
    and creates the boot sequence only after the check passes. No other code
    sets a boot sequence to the FOG entry.
-6. **The files are in `winpe` under the agent's root state directory.** With
-   server credential profiles ([0021](0021-server-credential-profiles.md)) it
-   is still the root, not the profile's directory. SYSTEM has full control.
+6. **The files are in `winpe\<profile>` under the agent's root state
+   directory.** `<profile>` is `default`, or the name of the server credential
+   profile ([0021](0021-server-credential-profiles.md)). So the staging of one
+   server never replaces a file that another server's task armed. SYSTEM has
+   full control.
    Administrators can read. Nobody else has access. The folder is deleted and
    created again for each staging, so an older ACL or file never survives.
    It is not `%ProgramData%\FOG\winpe`, because a normal user can create a
@@ -79,7 +84,10 @@ approved these rules on 2026-12-22.
 7. **The parent folders are checked too, at staging and at arming.** The BCD
    entry holds a path. So the agent refuses when an account other than SYSTEM,
    Administrators or TrustedInstaller owns a parent folder, or can delete,
-   rename or change the rights of one.
+   rename or change the rights of one. It also refuses a parent folder that is
+   a link, because the owner of the link can point it elsewhere after the
+   check. The right to delete the volume root is ignored: a root cannot be
+   deleted, and a newly formatted volume gives that right to every user.
 
 What these rules do not cover:
 
@@ -104,6 +112,7 @@ logs the reason once per task.
   and the host's primary MAC is not set to ignore imaging. The server leaves
   `winpe` out in both cases.
 - The machine is x64 Windows on x64 hardware.
+- The parent folders pass section 4 rule 7.
 - The volume with the staged files is not encrypted by BitLocker. Boot Manager
   reads them before Windows starts. A suspended volume, an encrypted volume
   with no protector yet (Windows 11 device encryption) and a state that
@@ -165,7 +174,10 @@ to PXE and never reach the staged WinPE. The network entry is never armed
 together with a local boot. A BIOS machine has no `BootNext`, so a
 network-first BIOS machine still uses PXE. The task runs either way.
 
-If the reboot request is refused, the agent removes both boot sequences.
+If the reboot request is refused, the agent removes both boot sequences. It
+leaves the firmware one when that points at something other than Windows Boot
+Manager, because then it is the PXE attempt of 0013. When a removal fails, the
+agent keeps the boot id in the record, so the next cleanup tries again.
 
 ## 8. Failure and fallback
 
@@ -193,9 +205,9 @@ The agent tells "came back" from "did not reboot yet" with the boot id
 
 The agent removes the BCD objects, the folder and the record when the task is
 gone, is another task, no longer carries `winpe`, or fails locally. It
-clears the boot sequences first if it had armed, and discards a leftover DISM
-mount. A failed removal is logged and tried
-again on the next poll.
+clears the boot sequences first if it had armed, with the exception in
+section 7, and discards a leftover DISM mount. A failed removal is logged and
+tried again on the next poll. The empty `winpe` folder stays.
 
 When `config.json` is lost, the record of the two GUIDs is lost too. The BCD
 objects then stay. They are not in the boot menu and nothing selects them.

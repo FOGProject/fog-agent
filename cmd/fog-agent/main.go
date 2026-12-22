@@ -2154,7 +2154,9 @@ func coordinateForPlatform(ctx context.Context, st *enroll.State, client *enroll
 	// task still waiting means WinPE did not run. Without the id that could
 	// never be noticed, so nothing is armed.
 	var localErr error
+	oldBootID := ""
 	if local != nil {
+		oldBootID = local.BootID
 		if id, err := bootID(); err != nil || id == "" {
 			localErr = errors.New("Windows did not give a boot id; check the BootId value under Session Manager\\Memory Management\\PrefetchParameters in the registry")
 		} else {
@@ -2163,7 +2165,7 @@ func coordinateForPlatform(ctx context.Context, st *enroll.State, client *enroll
 	}
 	if err := st.SaveConfig(); err != nil {
 		if local != nil {
-			local.BootID = ""
+			local.BootID = oldBootID
 		}
 		_ = refusedDirectoryReboot(st, attempt, rejoinRebootClaimed)
 		return err
@@ -2178,8 +2180,8 @@ func coordinateForPlatform(ctx context.Context, st *enroll.State, client *enroll
 			err = winpe.Arm(local, winpeSystem)
 		}
 		if err != nil {
-			// Nothing is armed, so the cleanup has nothing to disarm.
-			local.BootID = ""
+			// BootID stays, so the cleanup disarms: a half-armed boot, or
+			// one from an earlier try, may be left.
 			if e := refusedDirectoryReboot(st, attempt, rejoinRebootClaimed); e != nil {
 				return e
 			}
@@ -2221,10 +2223,12 @@ func coordinateForPlatform(ctx context.Context, st *enroll.State, client *enroll
 		}
 		if local != nil {
 			// The staging stays for the next attempt.
+			// So does the boot id if the one-time boot is still set.
 			if derr := winpe.Disarm(winpeSystem); derr != nil {
 				out.say("winpe: " + derr.Error())
+			} else {
+				local.BootID = ""
 			}
-			local.BootID = ""
 		}
 		st.Config.PendingReboot = append(withheld, reasons...)
 		st.Config.RebootedForTask = 0

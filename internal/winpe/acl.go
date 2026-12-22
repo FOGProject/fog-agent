@@ -6,10 +6,12 @@ import (
 )
 
 // Security is the owner and the access list of a folder, with the SIDs as
-// strings.
+// strings. Link says the folder is a junction or another reparse point; the
+// rest then describes the link, not what it points to.
 type Security struct {
 	Owner string
 	ACEs  []ACE
+	Link  bool
 }
 
 // ACE is one entry of an access list, as Windows stores it.
@@ -29,7 +31,10 @@ const (
 // may: DELETE, FILE_DELETE_CHILD, WRITE_DAC, WRITE_OWNER, and GENERIC_ALL,
 // which is all of them. Creating files and folders is not among them:
 // ProgramData gives Users that.
-const replaceRights = 0x00010000 | 0x00000040 | 0x00040000 | 0x00080000 | 0x10000000
+const (
+	rightDelete   = 0x00010000
+	replaceRights = rightDelete | 0x00000040 | 0x00040000 | 0x00080000 | 0x10000000
+)
 
 // trustedSID is SYSTEM, Administrators or TrustedInstaller.
 func trustedSID(sid string) bool {
@@ -57,22 +62,33 @@ func aceRefuses(a ACE) bool {
 // trustedParents refuses a folder that somebody else could move away and put
 // their own in place of: every folder above it, up to the volume root, must
 // be owned by a trusted account and give no other account the rights to
-// delete or re-permission it.
+// delete or re-permission it. None may be a link: whoever owns the link can
+// point it elsewhere after the check.
 func trustedParents(folder string, sys System) error {
 	for dir := filepath.Dir(folder); ; dir = filepath.Dir(dir) {
+		root := dir == filepath.Dir(dir)
 		s, err := sys.Security(dir)
 		if err != nil {
 			return fmt.Errorf("the owner and permissions of %s could not be read; check them with icacls", dir)
+		}
+		if s.Link {
+			return fmt.Errorf("%s is a link to another folder; replace it with a real folder", dir)
 		}
 		if !trustedSID(s.Owner) {
 			return fmt.Errorf("%s is owned by %s; check the owner: it must be SYSTEM, Administrators or TrustedInstaller", dir, s.Owner)
 		}
 		for _, a := range s.ACEs {
+			// A volume root cannot be deleted or renamed, and a newly
+			// formatted one lets every user "delete" it. FOG deploys to
+			// such volumes.
+			if root && a.Type == aceAllowed {
+				a.Mask &^= rightDelete
+			}
 			if aceRefuses(a) {
 				return fmt.Errorf("%s lets %s delete or re-permission it; check it with icacls and remove that right", dir, a.SID)
 			}
 		}
-		if dir == filepath.Dir(dir) {
+		if root {
 			return nil
 		}
 	}
