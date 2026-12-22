@@ -1096,9 +1096,11 @@ func reconcile(ctx context.Context, st *enroll.State, client *enroll.Client, des
 	// poll (the first phase did not finish, or its job aborted).
 	pre, post := splitBeforeSoftware(desired.Snapins)
 	var preRan, skipPost bool
-	// With task reboots off, a local WinPE staging has nothing to serve.
+	// With task reboots off, a local WinPE staging has nothing to serve, and
+	// a task reason from an earlier poll must not reboot the machine.
 	if !has(desired.Capabilities, "taskreboot") {
 		winpeSync(ctx, st, client, nil, out)
+		st.Config.PendingReboot = reboot.Drop(st.Config.PendingReboot, reboot.SourceTask)
 	}
 	for _, capability := range capabilityOrder(desired) {
 		var r provider.Result
@@ -2138,6 +2140,7 @@ func coordinateForPlatform(ctx context.Context, st *enroll.State, client *enroll
 			}
 		}
 	}
+	oldRebootedFor := st.Config.RebootedForTask
 	for _, r := range reasons {
 		if r.TaskID != 0 {
 			st.Config.RebootedForTask = r.TaskID
@@ -2223,6 +2226,7 @@ func coordinateForPlatform(ctx context.Context, st *enroll.State, client *enroll
 				out.say("netboot: could not disarm after a failed reboot: " + derr.Error())
 			}
 		}
+		st.Config.RebootedForTask = 0
 		if local != nil {
 			// The staging stays for the next attempt.
 			// So does the boot id if the one-time boot is still set.
@@ -2231,10 +2235,11 @@ func coordinateForPlatform(ctx context.Context, st *enroll.State, client *enroll
 			} else {
 				local.BootID = ""
 				st.Config.LocalBootTask = oldLocalTask
+				// A PXE attempt from before this one stays used.
+				st.Config.RebootedForTask = oldRebootedFor
 			}
 		}
 		st.Config.PendingReboot = append(withheld, reasons...)
-		st.Config.RebootedForTask = 0
 		_ = st.SaveConfig()
 		// The server was told "applied" before the request. Correct it.
 		if _, rerr := client.Result(ctx, enroll.ResultRequest{

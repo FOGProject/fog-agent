@@ -607,6 +607,38 @@ func TestABlockThatAppearsAfterThePXEAttemptGetsOneLocalAttempt(t *testing.T) {
 			t.Fatalf("reboots=%d netArms=%d sequences=%v, want the local boot", r.reboots, r.netArms, r.win.sequences)
 		}
 	})
+	t.Run("refused reboots do not count, and give nothing more", func(t *testing.T) {
+		r := newWinPERig(t)
+		r.afterPXE()
+		refused := 0
+		for range 3 {
+			r.rebootErr = errors.New("refused")
+			poll(r, r.block())
+			refused = r.reboots
+			r.rebootErr = nil
+			poll(r, nil)
+		}
+		if r.reboots != refused || r.netArms != 1 {
+			t.Fatalf("%d reboots after %d refusals, netArms=%d, want no second PXE attempt", r.reboots-refused, refused, r.netArms)
+		}
+		poll(r, r.block())
+		if r.reboots != refused+1 || len(r.win.sequences) != 2 {
+			t.Fatalf("reboots=%d sequences=%v, want the local boot still allowed", r.reboots, r.win.sequences)
+		}
+	})
+	t.Run("task reboots turned off after the staging", func(t *testing.T) {
+		r := newWinPERig(t)
+		r.afterPXE()
+		for range 3 {
+			r.reconcile(r.task(r.block()))
+			r.coordinate()
+			r.taskRebootOff(r.task(r.block()))
+			r.laterPoll()
+		}
+		if r.reboots != 1 || r.netArms != 1 {
+			t.Fatalf("reboots=%d netArms=%d, want none while task reboots are off", r.reboots, r.netArms)
+		}
+	})
 	t.Run("a block that comes and goes ends", func(t *testing.T) {
 		r := newWinPERig(t)
 		r.afterPXE()

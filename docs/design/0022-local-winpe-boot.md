@@ -189,6 +189,7 @@ agent keeps the boot id in the record, so the next cleanup tries again.
 | A download, hash, DISM or space failure | Delete the staging, mark local boot failed for this task, use PXE |
 | Check 4 fails at arming | The same. The reboot does not happen in that poll. The next poll takes the PXE path |
 | WinPE does not start, or the script stops before its check-in | The machine returns to Windows. The task is still queued. The agent marks local boot failed for this task and makes **one** PXE attempt |
+| WinPE stops after its check-in and the machine returns to Windows, for example after a power cut in a capture | The same one PXE attempt. A deploy that had changed the disk leaves no Windows to return to |
 | The server stops sending `winpe` after the agent armed | The agent disarms and removes the staging. If the task still waits, PXE gets its one attempt |
 | The boot id cannot be read at arming | The agent does not arm, because it could not tell later that the boot failed. PXE |
 | An old staging cannot be deleted | It can no longer be armed. The task uses PXE, and the agent tries the removal again on later polls |
@@ -198,8 +199,9 @@ agent keeps the boot id in the record, so the next cleanup tries again.
 
 Both limits are one saved task id each, `rebooted_for_task` and
 `local_boot_task`. Only another task replaces them. So a poll without the task,
-or a `winpe` that comes and goes, gives no extra reboot. A task never gets more
-than three: PXE, local, PXE.
+or a `winpe` that comes and goes, gives no extra reboot. A task gets no more than
+three, PXE, local, PXE, until the server sends another task in between. A reboot
+that Windows refused does not count.
 
 A boot sequence can outlive its task: a network-first BIOS machine goes to PXE
 and Boot Manager never reads it. The next disk boot then starts WinPE with no
