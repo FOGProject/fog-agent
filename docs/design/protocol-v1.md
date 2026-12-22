@@ -322,7 +322,7 @@ Two more blocks serve the reboot coordinator (design 0001 section 6):
 
 | Block | Source | Consumer |
 |---|---|---|
-| `task` | capability `taskreboot` (module `taskreboot`): the task waiting for this host in a state that needs it to boot into FOS, exactly what `Client\Jobs` answers the old client. `null` while none waits, so queueing or canceling a task moves the revision. `force` is FOG_TASK_FORCE_REBOOT | the coordinator records a reboot reason for the task, or withdraws it |
+| `task` | capability `taskreboot` (module `taskreboot`): the task waiting for this host in a state that needs it to boot into FOS, exactly what `Client\Jobs` answers the old client. `null` while none waits, so queueing or canceling a task moves the revision. `force` is FOG_TASK_FORCE_REBOOT. A WIM task on a Windows seat also carries `winpe`: the media id, the path, SHA-256 and size of each WinPE file, and the `web`, `pin` and `protocol` values of `fog.ini` ([0021](0021-local-winpe-boot.md) section 3). The key is absent for a Partclone task and when WinPE cannot run the task | the coordinator records a reboot reason for the task, or withdraws it. With `winpe` it stages WinPE and boots it locally, and falls back to PXE |
 | `reboot` | sent with any non-empty capability list. `grace` is FOG_GRACE_TIMEOUT, seconds | the countdown logged-in users get before a forced reboot |
 
 ### The reboot coordinator
@@ -353,6 +353,8 @@ not boot into FOS (boot order, no PXE on that segment), and the old
 client's answer, rebooting it again every check-in, takes the machine
 away from its user without fixing that. Cancel and re-queue the task to
 ask again; a new task is a new id.
+A WIM task that booted from the local disk and came back gets one more
+reboot, through PXE (0021 section 8).
 
 Two server-side facts that decide whether a capability appears at all:
 

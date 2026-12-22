@@ -1,0 +1,204 @@
+# 0021: Boot a WIM task's WinPE from the local disk
+
+Status: design agreed 2026-12-22. Extends [0013](0013-netboot-arming.md).
+Agent half of #102. The server half is FOGProject/fogproject#3388.
+
+## 1. Problem
+
+A WIM task runs in WinPE. Today WinPE starts only through firmware PXE,
+iPXE and `wimboot`. iPXE downloads about 500 MB over HTTPS on every boot. The
+path also needs PXE and DHCP on the client's network.
+
+## 2. The shape of the answer
+
+The agent downloads WinPE while Windows runs, checks it, and boots it once
+through Windows Boot Manager. PXE stays the fallback for every failure.
+
+A Boot Manager ramdisk boot loads one WIM as it is. `wimboot` also injects
+three files on the PXE path: `fogwinpe.ps1` (the FOG script), `winpeshl.ini`
+(starts it) and `fog.ini` (the server address and TLS pin). Without them WinPE
+starts and does nothing. So the agent adds them to its copy of `boot.wim` with
+DISM.
+
+## 3. The task block
+
+The `task` block of a WIM task carries `winpe`. A Partclone task does not. An
+older server never sends it, and the agent then uses PXE.
+
+```json
+"task": {"id": 41, "type": "Deploy", "force": false,
+  "winpe": {
+    "id": 1,
+    "files": {
+      "wim":    {"path": "service/ipxe/winpe/1/boot.wim", "sha256": "<hex>", "size": 501038740},
+      "sdi":    {"path": "service/ipxe/winpe/1/boot.sdi", "sha256": "<hex>", "size": 3170304},
+      "bcd":    {"path": "service/ipxe/winpe/1/bcd", "sha256": "<hex>", "size": 16384},
+      "script": {"path": "service/winpe/fogwinpe.ps1", "sha256": "<hex>", "size": 70000},
+      "shell":  {"path": "service/winpe/winpeshl.ini", "sha256": "<hex>", "size": 180}
+    },
+    "config": {"web": "https://fog.example/fog/", "pin": "<base64>", "protocol": "1"}
+  }}
+```
+
+Paths are relative to the FOG web root. The agent does not use `bcd`: it makes
+its own entry in the machine's BCD store. The agent refuses the whole block,
+and uses PXE, when any of these is wrong:
+
+- a path that is not exactly one of the forms above, with the block's own `id`
+- a `sha256` that is not 64 lowercase hex characters
+- a size below 1, or above 4 GiB for `wim`, 64 MiB for `sdi`, 4 MiB for the rest
+- a `web` that is not `https://`, a `pin` that is not a base64 SHA-256, or a
+  control character in any `config` value
+
+## 4. Trust
+
+A staged WIM runs with full control of the machine at the next boot. Tom
+approved these rules on 2026-12-22.
+
+1. **Hashes and config come only from the task reply.** That channel is
+   authenticated and pinned. The file download never supplies a hash.
+2. **Every input is checked before use.** `boot.wim`, `boot.sdi` and the two
+   script files must match the size and SHA-256 of the reply before DISM opens
+   the WIM. `fog.ini` is written from `config`, not downloaded.
+3. **The agent records the SHA-256 and size of the finished WIM.** So the hash
+   of the armed file comes from the agent, not the server. The record is in
+   `config.json`, in the agent's restricted state directory.
+4. **The last step before arming is a second check.** It hashes the finished
+   WIM against the record, and `boot.sdi` against the reply's value.
+5. **One function arms.** It takes no "verified" flag. It runs check 4 itself
+   and creates the boot sequence only after the check passes. No other code
+   sets a boot sequence to the FOG entry.
+6. **The files are in `<state dir>\winpe`.** SYSTEM has full control.
+   Administrators can read. Nobody else has access. The folder is deleted and
+   created again for each staging, so an older ACL or file never survives.
+   It is not `%ProgramData%\FOG\winpe`, because a normal user can create a
+   folder in `%ProgramData%\FOG` first and own it.
+
+What these rules do not cover:
+
+- An administrator can take ownership of the folder and change the record too.
+  An administrator already controls the agent and the machine.
+- The disk can change between check 4 and the boot. Only SYSTEM can do that
+  while Windows runs. Someone with the disk in another machine can do it, and
+  can equally change Windows itself.
+- The fallback is the PXE path with its existing trust. This design does not
+  change it.
+
+## 5. When it runs
+
+All of these must hold. Otherwise the task uses PXE, as today, and the agent
+logs the reason once per task.
+
+- The `taskreboot` capability is on for the host.
+- The task block carries a valid `winpe`. The server sends it only when a
+  complete media has "Use for WIM imaging", the server has an https address
+  with a pin, and the task is one WinPE can run.
+- The machine is x64 Windows on x64 hardware.
+- The system volume has no BitLocker protection. The staged files are on that
+  volume, and Boot Manager reads them before Windows starts.
+- The volume has free space for twice the WIM plus 2 GiB.
+- Local boot has not already failed for this task.
+
+## 6. Staging
+
+Staging runs in the poll that first sees the task, whether or not a user is
+signed in. The reboot itself still waits for the 0001 section 6 policy.
+
+1. Create the folder with its ACL.
+2. Download the four files with the agent's pinned client. Read at most the
+   expected size plus one byte. Check size and SHA-256.
+3. Read the boot index from the WIM header (`dwBootIndex`, offset 0x78). Zero
+   means the media cannot boot: use PXE.
+4. Mount that index with DISM, copy the three files into
+   `Windows\System32`, and commit. On any error, unmount with `/Discard` and
+   run `/Cleanup-Mountpoints`.
+5. Hash the finished WIM, sync it to disk, and save the record.
+
+The whole step has a 45 minute limit. After staging the agent polls again
+before it arms, so a task that was canceled during the download is not booted.
+
+`fog.ini` holds `web`, `pin` and `protocol` from `config`, plus two lines:
+
+- `ip=` is the server address the agent is connected to. WinPE uses it when it
+  cannot resolve the name in `web`. The pin authenticates the server.
+- `boot=local` tells the script that no boot menu chose a storage node. The
+  script then leaves out `taskinfo`, and `hostinfo.php` chooses and records
+  the node.
+
+## 7. Arming
+
+The agent makes two BCD objects under GUIDs that Windows assigns:
+
+- a device object with `ramdisksdidevice` and `ramdisksdipath` for `boot.sdi`
+- an OS loader object with `device` and `osdevice` set to the ramdisk,
+  `winpe yes`, `detecthal yes`, and `winload.efi` or `winload.exe`
+
+It does not use the shared `{ramdiskoptions}` object, because another tool can
+own it. It does not add an entry to the boot menu. It saves both GUIDs before
+it uses them, so a crash leaves nothing it cannot find again.
+
+`bcdedit /bootsequence` then selects the loader for one boot. Boot Manager
+clears it before the boot.
+
+On UEFI the agent also points `BootNext` at **Windows Boot Manager**
+(`bcdedit /set {fwbootmgr} bootsequence {bootmgr}`). Many FOG sites put the
+network first in the firmware order. Without this step those machines would go
+to PXE and never reach the staged WinPE. The network entry is never armed
+together with a local boot. A BIOS machine has no `BootNext`, so a
+network-first BIOS machine still uses PXE. The task runs either way.
+
+If the reboot request is refused, the agent removes both boot sequences.
+
+## 8. Failure and fallback
+
+| What happens | What the agent does |
+|---|---|
+| A download, hash, DISM or space failure | Delete the staging, mark local boot failed for this task, use PXE |
+| Check 4 fails at arming | The same. The reboot does not happen in that poll. The next poll takes the PXE path |
+| WinPE does not start | Windows starts on the next boot. The task is still queued. The agent marks local boot failed for this task and makes **one** PXE attempt |
+| The PXE attempt also returns to Windows | Nothing more. One reboot per task and path, as `protocol-v1.md` says |
+| No network boot entry and a good staging | The task boots locally. 0013 withholds a task only when PXE is the path it needs |
+
+The agent tells "came back" from "did not reboot yet" with the boot id
+(`internal/boot`), not with a clock.
+
+## 9. Cleanup
+
+The agent removes the BCD objects, the folder and the record when the task is
+gone, is another task, no longer carries `winpe`, or fails locally. It
+discards a leftover DISM mount first. A failed removal is logged and tried
+again on the next poll.
+
+A deploy replaces the disk, so nothing is left to clean. A capture runs from
+RAM. The FOG script excludes `\ProgramData\FOG\agent\winpe` from the image.
+
+## 10. Compatibility
+
+- An older agent ignores `winpe` and uses PXE.
+- An older server does not send `winpe`, so the agent uses PXE.
+- There is no new setting and no feature string.
+
+## 11. Proof
+
+Unit tests run on every platform. DISM, `bcdedit` and the ACL sit behind
+seams. They pin: a changed WIM, a changed `boot.sdi` and a missing record are
+refused with no `bcdedit` boot sequence call; the refusal leads to the PXE
+path; each malformed block; the order of section 6; the one PXE attempt; and
+cleanup.
+
+The lab proof comes before the merge, on a temporary Windows VM:
+
+- UEFI and BIOS: a queued WIM deploy boots WinPE with no PXE and completes.
+- A changed `boot.wim` is refused, and the deploy completes through PXE.
+- After a canceled task, the BCD objects and the folder are gone.
+
+## 12. Decisions taken here
+
+| # | Decision | Why |
+|---|---|---|
+| 1 | Local WinPE boot through BCD, PXE as fallback | Tom, 2026-12-22 |
+| 2 | The agent adds the FOG files to its own copy of the WIM | Tom, 2026-12-22. A server-built WIM needs `wimlib` on every server and a rebuild after each script or certificate change |
+| 3 | `BootNext` points at Windows Boot Manager on UEFI | A network-first machine would never use the staged WinPE |
+| 4 | One PXE attempt after a failed local boot | The once-per-task rule would otherwise end the task with no PXE attempt |
+| 5 | BitLocker on the system volume means PXE | Boot Manager would have to unlock the volume for a changed boot |
+| 6 | Administrators read, SYSTEM writes | The staged file runs with full control of the machine |
