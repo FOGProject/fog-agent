@@ -505,6 +505,65 @@ func (r *winpeRig) armed() {
 	}
 }
 
+// afterPXE is a task the server sent with no block, back from its PXE attempt.
+func (r *winpeRig) afterPXE() {
+	r.t.Helper()
+	r.reconcile(r.task(nil))
+	r.coordinate()
+	if r.netArms != 1 || r.reboots != 1 || r.st.Config.RebootedForTask != 41 {
+		r.t.Fatalf("netArms=%d reboots=%d, want the PXE attempt", r.netArms, r.reboots)
+	}
+	r.nextBoot("boot-after-pxe")
+}
+
+func TestABlockThatAppearsAfterThePXEAttemptGetsOneLocalAttempt(t *testing.T) {
+	poll := func(r *winpeRig, block *winpe.Block) {
+		r.reconcile(r.task(block))
+		r.coordinate()
+		r.reconcile(r.task(block))
+		r.coordinate()
+	}
+	t.Run("local boot", func(t *testing.T) {
+		r := newWinPERig(t)
+		r.afterPXE()
+		poll(r, r.block())
+		if r.reboots != 2 || r.netArms != 1 || len(r.win.sequences) != 2 {
+			t.Fatalf("reboots=%d netArms=%d sequences=%v, want one local boot", r.reboots, r.netArms, r.win.sequences)
+		}
+		// It fails too: one more PXE attempt, then nothing.
+		for _, id := range []string{"boot-3", "boot-4", "boot-5"} {
+			r.nextBoot(id)
+			poll(r, r.block())
+		}
+		if r.reboots != 3 || r.netArms != 2 {
+			t.Fatalf("reboots=%d netArms=%d, want one last PXE attempt", r.reboots, r.netArms)
+		}
+	})
+	t.Run("staging fails", func(t *testing.T) {
+		r := newWinPERig(t)
+		r.afterPXE()
+		block := r.block()
+		r.files["service/ipxe/winpe/1/boot.wim"][200] ^= 1
+		poll(r, block)
+		poll(r, block)
+		if r.reboots != 1 || r.netArms != 1 {
+			t.Fatalf("reboots=%d netArms=%d, want no second PXE attempt", r.reboots, r.netArms)
+		}
+	})
+	t.Run("a block that comes and goes ends", func(t *testing.T) {
+		r := newWinPERig(t)
+		r.afterPXE()
+		for range 5 {
+			poll(r, r.block())
+			poll(r, nil)
+			r.nextBoot(r.boot + "x")
+		}
+		if r.reboots != 3 || r.netArms != 2 {
+			t.Fatalf("reboots=%d netArms=%d, want PXE, local, PXE and no more", r.reboots, r.netArms)
+		}
+	})
+}
+
 // taskRebootOff is a poll whose state has task reboots turned off.
 func (r *winpeRig) taskRebootOff(task *reboot.Task) {
 	r.t.Helper()
@@ -644,8 +703,10 @@ func TestARetriedRemovalKeepsTheArmedPXEBoot(t *testing.T) {
 	if got := r.win.sequences["{fwbootmgr}"]; got != network {
 		t.Fatalf("the firmware one-time boot is %q, want the PXE entry kept", got)
 	}
-	if got := r.win.sequences["{bootmgr}"]; got != "" || r.st.Config.WinPE != nil {
-		t.Fatalf("the local boot was not removed: sequence=%q record=%+v", got, r.st.Config.WinPE)
+	// Only the note that this task had its local attempt is left.
+	rec := r.st.Config.WinPE
+	if got := r.win.sequences["{bootmgr}"]; got != "" || rec == nil || *rec != (winpe.Record{LocalFailedTask: 41}) {
+		t.Fatalf("the local boot was not removed: sequence=%q record=%+v", got, rec)
 	}
 }
 

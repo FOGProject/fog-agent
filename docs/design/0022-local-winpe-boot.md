@@ -191,6 +191,7 @@ agent keeps the boot id in the record, so the next cleanup tries again.
 | The boot id cannot be read at arming | The agent does not arm, because it could not tell later that the boot failed. PXE |
 | An old staging cannot be deleted | It can no longer be armed. The task uses PXE, and the agent tries the removal again on later polls |
 | The PXE attempt also returns to Windows | Nothing more. One reboot per task and path, as `protocol-v1.md` says |
+| The first poll of a task has no `winpe`, and a later one has it, for example when the server finishes the check of a new capture | The task uses its PXE attempt at once. When `winpe` appears and Windows runs again, the task gets its one local attempt, and one more PXE attempt if that fails |
 | No network boot entry and a good staging | The task boots locally. 0013 withholds a task only when PXE is the path it needs |
 
 A boot sequence can outlive its task: a network-first BIOS machine goes to PXE

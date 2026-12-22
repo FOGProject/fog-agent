@@ -97,10 +97,22 @@ func winpeSync(ctx context.Context, st *enroll.State, client *enroll.Client, tas
 			st.Config.RebootedForTask = 0
 			winpeFail(st, out, id, errors.New("Windows started again and the task still waits, so WinPE did not run; watch the screen at the next boot, and check Secure Boot and the WinPE media"))
 		case id == 0 || rec.TaskID != id || task.WinPE == nil:
+			// The task still waits: the arming was its one local attempt, or
+			// a block that comes and goes would reboot the machine for ever.
+			if id != 0 && rec.TaskID == id && rec.BootID != "" {
+				rec.LocalFailedTask = id
+			}
 			winpeDrop(st, out)
 		}
 	}
-	if task == nil || task.WinPE == nil || id == st.Config.RebootedForTask {
+	if task == nil || task.WinPE == nil {
+		return false
+	}
+	// The task had its PXE attempt. With no record, local boot was never
+	// tried: the server sent no block then, for example while it verified a
+	// new capture. So the task gets its one local attempt now.
+	afterPXE := id == st.Config.RebootedForTask
+	if afterPXE && st.Config.WinPE != nil {
 		return false
 	}
 	if rec := st.Config.WinPE; rec != nil {
@@ -159,6 +171,10 @@ func winpeSync(ctx context.Context, st *enroll.State, client *enroll.Client, tas
 	case err != nil:
 		winpeFail(st, out, id, err)
 	default:
+		if afterPXE {
+			// Only now: a failed staging gives no second PXE attempt.
+			st.Config.RebootedForTask = 0
+		}
 		out.say(fmt.Sprintf("winpe: task %d: WinPE is staged", id))
 	}
 	return false
