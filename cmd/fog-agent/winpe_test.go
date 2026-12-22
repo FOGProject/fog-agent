@@ -693,6 +693,25 @@ func TestAFailedDisarmIsRetriedByTheCleanup(t *testing.T) {
 	}
 }
 
+// A leftover one-time boot is still on record after a later try that could not
+// save its own boot id.
+func TestAFailedSaveKeepsTheOlderBootID(t *testing.T) {
+	r := newWinPERig(t)
+	r.stage(r.block())
+	r.rebootErr = errors.New("refused")
+	r.win.failDisarm = true
+	r.laterPoll()
+	if got := r.st.Config.WinPE.BootID; got != "7" {
+		t.Fatalf("boot id = %q after a failed disarm, want 7", got)
+	}
+	r.boot = "8"
+	r.st.Dir = filepath.Join(r.st.Dir, "missing")
+	r.laterPoll()
+	if got := r.st.Config.WinPE.BootID; got != "7" || r.reboots != 1 {
+		t.Fatalf("boot id = %q reboots=%d, want the older id kept and no reboot", got, r.reboots)
+	}
+}
+
 // BIOS has no {fwbootmgr}, so bcdedit fails on it. That must not keep the
 // removal owed for ever.
 func TestAnArmedBIOSStagingIsRemoved(t *testing.T) {

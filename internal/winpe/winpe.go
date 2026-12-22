@@ -466,7 +466,8 @@ func check(path, sum string, size int64) error {
 
 // Arm selects the staged WinPE for one boot. It is the only code that sets a
 // boot sequence to the FOG loader, and it checks the files itself first: it
-// takes nobody's word that they were verified.
+// takes nobody's word that they were verified. An error can leave the boot
+// half armed, so the caller cleans up with Remove and the record's BootID.
 func Arm(rec *Record, sys System) error {
 	if rec == nil || !rec.Staged || rec.Block == nil || !guidPattern.MatchString(rec.Loader) {
 		return errors.New("there is no finished staging to boot; check the earlier winpe lines of this log")
@@ -506,7 +507,6 @@ func Arm(rec *Record, sys System) error {
 	// A network-first firmware order would otherwise never reach Boot
 	// Manager.
 	if _, err := sys.BCDEdit(ctx, "/set", "{fwbootmgr}", "bootsequence", "{bootmgr}"); err != nil {
-		_ = Disarm(sys)
 		return errors.New("bcdedit could not point the firmware at Windows Boot Manager; run bcdedit /enum firmware to check")
 	}
 	return nil
