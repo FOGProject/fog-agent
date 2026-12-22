@@ -193,15 +193,22 @@ agent keeps the boot id in the record, so the next cleanup tries again.
 | The server stops sending `winpe` after the agent armed | The agent disarms and removes the staging. If the task still waits, PXE gets its one attempt |
 | The boot id cannot be read at arming | The agent does not arm, because it could not tell later that the boot failed. PXE |
 | An old staging cannot be deleted | It can no longer be armed. The task uses PXE, and the agent tries the removal again on later polls |
-| The PXE attempt also returns to Windows | Nothing more. One reboot per task and path, as `protocol-v1.md` says |
+| The PXE attempt also returns to Windows | Nothing more |
 | The first poll of a task has no `winpe`, and a later one has it, for example when the server finishes the check of a new capture | The task uses its PXE attempt at once. When `winpe` appears, the task gets its one local attempt, and one more PXE attempt if that fails |
 | No network boot entry and a good staging | The task boots locally. 0013 withholds a task only when PXE is the path it needs |
 
 Both limits are one saved task id each, `rebooted_for_task` and
-`local_boot_task`. Only another task replaces them. So a poll without the task,
-or a `winpe` that comes and goes, gives no extra reboot. A task gets no more than
-three, PXE, local, PXE, until the server sends another task in between. A reboot
-that Windows refused does not count.
+`local_boot_task`. Another task replaces them. Besides that, only two things
+change them:
+
+- A local boot that failed, or that was withdrawn after it was armed, clears
+  `rebooted_for_task`. That gives the one PXE attempt.
+- A reboot that Windows refused, or that could not be saved, puts both back to
+  what they were. It does not count.
+
+So a poll without the task, or a `winpe` that comes and goes, gives no extra
+reboot. A task gets no more than three, PXE, local, PXE, until the server sends
+another task in between.
 
 A boot sequence can outlive its task: a network-first BIOS machine goes to PXE
 and Boot Manager never reads it. The next disk boot then starts WinPE with no

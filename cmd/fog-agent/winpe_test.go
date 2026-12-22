@@ -388,7 +388,7 @@ func TestAChangedStagingIsRefusedAndTheNextPollUsesPXE(t *testing.T) {
 				t.Fatalf("reboots=%d netArms=%d, want neither in the refusing poll", r.reboots, r.netArms)
 			}
 			if rec := r.st.Config.WinPE; rec != nil || r.st.Config.LocalBootTask != 41 {
-				t.Fatalf("record = %+v, want only the failed task", rec)
+				t.Fatalf("record=%+v local boot task=%d, want no record and task 41", rec, r.st.Config.LocalBootTask)
 			}
 			if last := r.results[len(r.results)-1]; last.Capability != "reboot" || last.Status != "failed" {
 				t.Fatalf("last result = %+v, want a failed reboot", last)
@@ -416,7 +416,7 @@ func TestBitLockerAfterStagingIsRefusedAtArming(t *testing.T) {
 				t.Fatalf("reboots=%d netArms=%d, want neither in the refusing poll", r.reboots, r.netArms)
 			}
 			if rec := r.st.Config.WinPE; rec != nil || r.st.Config.LocalBootTask != 41 {
-				t.Fatalf("record = %+v, want only the failed task", rec)
+				t.Fatalf("record=%+v local boot task=%d, want no record and task 41", rec, r.st.Config.LocalBootTask)
 			}
 			r.wantPXE()
 		})
@@ -626,6 +626,33 @@ func TestABlockThatAppearsAfterThePXEAttemptGetsOneLocalAttempt(t *testing.T) {
 			t.Fatalf("reboots=%d sequences=%v, want the local boot still allowed", r.reboots, r.win.sequences)
 		}
 	})
+	t.Run("a refused reboot for something else", func(t *testing.T) {
+		r := newWinPERig(t)
+		r.afterPXE()
+		r.st.Config.PendingReboot = []reboot.Reason{{Source: "power", Detail: "on demand", Force: true}}
+		r.rebootErr = errors.New("refused")
+		r.coordinate()
+		if got := r.st.Config.RebootedForTask; got != 41 {
+			t.Fatalf("rebooted for task %d, want 41 kept", got)
+		}
+	})
+	t.Run("a failed local boot is remembered on disk", func(t *testing.T) {
+		r := newWinPERig(t)
+		r.win.protected = true
+		r.reconcile(r.task(r.block()))
+		saved, err := enroll.Load(r.st.Dir)
+		if err != nil || saved.Config.LocalBootTask != 41 {
+			t.Fatalf("saved local boot task = %+v, %v", saved, err)
+		}
+	})
+	t.Run("a staging cut short does not reboot", func(t *testing.T) {
+		r := newWinPERig(t)
+		r.afterPXE()
+		r.st.Config.WinPE = &winpe.Record{TaskID: 41}
+		if !taskRebootDone(r.st, 41) {
+			t.Fatal("an unfinished staging counts as a local attempt")
+		}
+	})
 	t.Run("task reboots turned off after the staging", func(t *testing.T) {
 		r := newWinPERig(t)
 		r.afterPXE()
@@ -792,9 +819,8 @@ func TestARetriedRemovalKeepsTheArmedPXEBoot(t *testing.T) {
 	if got := r.win.sequences["{fwbootmgr}"]; got != network {
 		t.Fatalf("the firmware one-time boot is %q, want the PXE entry kept", got)
 	}
-	rec := r.st.Config.WinPE
-	if got := r.win.sequences["{bootmgr}"]; got != "" || rec != nil {
-		t.Fatalf("the local boot was not removed: sequence=%q record=%+v", got, rec)
+	if got := r.win.sequences["{bootmgr}"]; got != "" || r.st.Config.WinPE != nil {
+		t.Fatalf("the local boot was not removed: sequence=%q record=%+v", got, r.st.Config.WinPE)
 	}
 }
 
@@ -858,6 +884,23 @@ func TestAFailedSaveKeepsTheOlderBootID(t *testing.T) {
 	r.laterPoll()
 	if got := r.st.Config.WinPE.BootID; got != "7" || r.reboots != 1 {
 		t.Fatalf("boot id = %q reboots=%d, want the older id kept and no reboot", got, r.reboots)
+	}
+}
+
+// A record that cannot be saved asks for no reboot, so it uses nothing up.
+func TestAFailedSaveUsesNoAttempt(t *testing.T) {
+	r := newWinPERig(t)
+	r.stage(r.block())
+	dir := r.st.Dir
+	r.st.Dir = filepath.Join(dir, "missing")
+	r.laterPoll()
+	if r.reboots != 0 || r.st.Config.LocalBootTask != 0 || r.st.Config.RebootedForTask != 0 {
+		t.Fatalf("reboots=%d local=%d rebooted=%d, want nothing used", r.reboots, r.st.Config.LocalBootTask, r.st.Config.RebootedForTask)
+	}
+	r.st.Dir = dir
+	r.laterPoll()
+	if r.reboots != 1 || len(r.win.sequences) != 2 {
+		t.Fatalf("reboots=%d sequences=%v, want the local boot", r.reboots, r.win.sequences)
 	}
 }
 

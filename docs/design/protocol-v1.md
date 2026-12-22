@@ -344,7 +344,8 @@ and decides:
 | some | yes | reboot after `grace` seconds, message shown to users |
 
 The decision is reported as a result with capability `reboot`
-(`applied` when a reboot was requested, `pending_reboot` when it waited),
+(`applied` when a reboot is about to be requested, `pending_reboot` when it
+waited, then `failed` when the system refused the request),
 so the host's audit shows why the machine went down or why it did not.
 
 **Where this diverges from the old client:** the agent reboots **once per
@@ -353,8 +354,9 @@ not boot into FOS (boot order, no PXE on that segment), and the old
 client's answer, rebooting it again every check-in, takes the machine
 away from its user without fixing that. Cancel and re-queue the task to
 ask again; a new task is a new id.
-A WIM task that booted from the local disk and came back gets one more
-reboot, through PXE (0022 section 8).
+A WIM task may also boot once from the local disk, and gets one more reboot
+through PXE when that came back. So its longest sequence is three: PXE, local,
+PXE (0022 section 8).
 
 Two server-side facts that decide whether a capability appears at all:
 

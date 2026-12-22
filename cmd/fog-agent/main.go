@@ -2172,6 +2172,8 @@ func coordinateForPlatform(ctx context.Context, st *enroll.State, client *enroll
 			local.BootID = oldBootID
 			st.Config.LocalBootTask = oldLocalTask
 		}
+		st.Config.RebootedForTask = oldRebootedFor
+		st.Config.PendingReboot = append(withheld, reasons...)
 		_ = refusedDirectoryReboot(st, attempt, rejoinRebootClaimed)
 		return err
 	}
@@ -2191,7 +2193,7 @@ func coordinateForPlatform(ctx context.Context, st *enroll.State, client *enroll
 				return e
 			}
 			st.Config.PendingReboot = append(withheld, reasons...)
-			st.Config.RebootedForTask = 0
+			st.Config.RebootedForTask = oldRebootedFor
 			// No reboot now; the next poll takes the PXE path.
 			winpeFail(st, out, local.TaskID, err)
 			_ = st.SaveConfig()
@@ -2211,7 +2213,7 @@ func coordinateForPlatform(ctx context.Context, st *enroll.State, client *enroll
 				return e
 			}
 			st.Config.PendingReboot = append(withheld, reasons...)
-			st.Config.RebootedForTask = 0
+			st.Config.RebootedForTask = oldRebootedFor
 			_ = st.SaveConfig()
 			return fmt.Errorf("arming a network boot: %w", err)
 		}
@@ -2226,7 +2228,8 @@ func coordinateForPlatform(ctx context.Context, st *enroll.State, client *enroll
 				out.say("netboot: could not disarm after a failed reboot: " + derr.Error())
 			}
 		}
-		st.Config.RebootedForTask = 0
+		// Nothing rebooted, so an attempt from before this one stays used.
+		st.Config.RebootedForTask = oldRebootedFor
 		if local != nil {
 			// The staging stays for the next attempt.
 			// So does the boot id if the one-time boot is still set.
@@ -2235,8 +2238,6 @@ func coordinateForPlatform(ctx context.Context, st *enroll.State, client *enroll
 			} else {
 				local.BootID = ""
 				st.Config.LocalBootTask = oldLocalTask
-				// A PXE attempt from before this one stays used.
-				st.Config.RebootedForTask = oldRebootedFor
 			}
 		}
 		st.Config.PendingReboot = append(withheld, reasons...)

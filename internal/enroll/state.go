@@ -77,8 +77,8 @@ type Config struct {
 	// a new task (a new id) is a new request.
 	RebootedForTask int `json:"rebooted_for_task,omitempty"`
 	// LocalBootTask is the last task whose one local WinPE boot is used up:
-	// it was armed, or it could not be. Like RebootedForTask it is only ever
-	// replaced by another task, so a poll without the task changes nothing.
+	// it was armed, or it could not be. Both ids stay when the task is gone
+	// for a poll. Design 0022 section 8 lists what clears them.
 	LocalBootTask int `json:"local_boot_task,omitempty"`
 	// WinPE is the local WinPE boot of the waiting task (design 0022). The
 	// hashes the agent arms against live here, in the restricted state

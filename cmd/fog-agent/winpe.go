@@ -155,13 +155,14 @@ func winpeSync(ctx context.Context, st *enroll.State, client *enroll.Client, tas
 }
 
 // taskRebootDone says whether this task has used the reboots it may have now.
-// A staging that is not armed yet is one more: the local attempt.
+// A staging that is not armed yet is one more: the local attempt. winpeSync
+// has already dropped a staging of any other task.
 func taskRebootDone(st *enroll.State, id int) bool {
 	if id != st.Config.RebootedForTask {
 		return false
 	}
 	rec := st.Config.WinPE
-	return rec == nil || !rec.Staged || rec.TaskID != id || id == st.Config.LocalBootTask
+	return rec == nil || !rec.Staged || id == st.Config.LocalBootTask
 }
 
 // localBootPlan is the staging that serves a pending task reason, or nil.
