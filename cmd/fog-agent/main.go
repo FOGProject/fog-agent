@@ -492,6 +492,14 @@ func cmdEnroll(args []string) error {
 func cmdRun(args []string) error {
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt)
 	defer stop()
+	dir := dirArg(args)
+	notes, err := prepareDir(dir, false)
+	if err != nil {
+		return err
+	}
+	for _, n := range notes {
+		fmt.Fprintln(logOut, "state directory: "+n)
+	}
 	return runAgent(ctx, args)
 }
 
@@ -2432,12 +2440,20 @@ func cmdSetup(args []string) error {
 	if err := fs.Parse(args); err != nil {
 		return err
 	}
+	// Before the log is opened: that is in the same folder.
+	notes, err := prepareDir(*f.dir, *f.server != "")
+	if err != nil {
+		return err
+	}
 	// Under msiexec there is no console, so what setup says goes to the
 	// service log as well, where the person reading an install failure
 	// will look.
 	if lf, err := setupLog(*f.dir); err == nil && lf != nil {
 		defer lf.Close()
 		logOut = io.MultiWriter(logOut, lf)
+	}
+	for _, n := range notes {
+		fmt.Fprintln(logOut, "state directory: "+n)
 	}
 	out := &sayer{}
 	if _, err := prepareState(f, out); err != nil {

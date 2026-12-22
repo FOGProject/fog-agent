@@ -141,24 +141,36 @@ func isService() bool {
 // so the log file stands in before anything is said.
 func runService() error {
 	dir := dirArg(os.Args[2:])
+	// Before anything in the folder is opened, the log included.
+	notes, err := prepareDir(dir, false)
+	if err != nil {
+		return cannotStart("fog-agent did not start: ", err)
+	}
 	lf, err := openLog(dir)
 	if err != nil {
-		// Nowhere else to say it: the event log is the only channel
-		// left, and it exists if install registered the source.
-		if el, e := eventlog.Open(serviceName); e == nil {
-			el.Error(1, "fog-agent cannot open its log: "+err.Error())
-			el.Close()
-		}
-		return err
+		return cannotStart("fog-agent cannot open its log: ", err)
 	}
 	defer lf.Close()
 	logOut = lf
+	for _, n := range notes {
+		fmt.Fprintln(logOut, time.Now().Format(time.RFC3339), "state directory:", n)
+	}
 	h := &handler{args: os.Args[2:]}
 	if el, err := eventlog.Open(serviceName); err == nil {
 		h.events = el
 		defer el.Close()
 	}
 	return svc.Run(serviceName, h)
+}
+
+// cannotStart says why in the event log, the only channel there is before
+// the log is open. It exists if install registered the source.
+func cannotStart(what string, err error) error {
+	if el, e := eventlog.Open(serviceName); e == nil {
+		el.Error(1, what+err.Error())
+		el.Close()
+	}
+	return err
 }
 
 // handler runs the agent loop and answers the SCM. Stop and shutdown
@@ -264,6 +276,13 @@ func serviceInstall(args []string) error {
 	if s, err := m.OpenService(serviceName); err == nil {
 		s.Close()
 		return errors.New("the service is already installed; `service uninstall` first")
+	}
+	notes, err := prepareDir(*f.dir, *f.server != "")
+	if err != nil {
+		return err
+	}
+	for _, n := range notes {
+		fmt.Fprintln(logOut, "state directory: "+n)
 	}
 	// The state directory and the first enrollment attempt are the same
 	// work the MSI does through `setup`; only the service registration
@@ -497,8 +516,8 @@ func serviceRunning() (bool, error) {
 }
 
 // restrictStateDir is the ACL cut for the state directory, done before
-// the key is ever written into it, since ProgramData lets every user read
-// what others create there.
+// the key is ever written into it. The default one is made that way; this
+// is for a --dir that somebody chose.
 func restrictStateDir(dir string) error { return restrictDir(dir) }
 
 // postSetup registers the event log source the service falls back to

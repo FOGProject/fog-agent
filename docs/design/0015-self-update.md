@@ -610,8 +610,8 @@ implying it does.
 ### 6.3 What an update must never touch
 
 The state directory — key, certificate, `config.json`'s enrollment fields.
-Already true today (the MSI upgrade path leaves `C:\ProgramData\FOG\agent`
-alone, proven 2026-09-04) and it must stay true: an update that can break
+Already true today (the MSI upgrade path leaves it alone, proven 2026-09-04;
+0005 decision 13 is the one move, which a revert undoes) and it must stay true: an update that can break
 enrollment converts a bad build into a fleet that needs re-approving by
 hand.
 

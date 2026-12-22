@@ -54,7 +54,7 @@ from it.
 
 ## What is stored on the machine
 
-The agent's state directory (`%ProgramData%\FOG\fog-agent` on Windows,
+The agent's state directory (`%ProgramFiles%\FOG\agent` on Windows,
 `/var/lib/fog-agent` on Linux) holds its private key, its certificate, and a
 small amount of state used to avoid re-reporting unchanged information. Logs
 record what the agent did, not what the user did.

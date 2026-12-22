@@ -17,6 +17,7 @@ import (
 	"github.com/FOGProject/fog-agent/internal/provider"
 	"github.com/FOGProject/fog-agent/internal/provider/update"
 	"github.com/FOGProject/fog-agent/internal/release"
+	"github.com/FOGProject/fog-agent/internal/statedir"
 )
 
 // DefaultManifestURL is where this build looks for the signed release
@@ -147,10 +148,36 @@ func manifestClient(st *enroll.State) *http.Client {
 // manager starts what was just restored.
 func checkProbation(st *enroll.State, out *sayer) bool {
 	return checkProbationWithRevert(st, out, func(reason string) error {
-		_, err := update.Revert(updateConfig(st), reason)
+		_, err := revertUpdate(st, reason)
 		return err
 	})
 }
+
+// revertUpdate puts the previous version back. When this version moved the
+// state here (package statedir), the previous one still uses the old folder,
+// so its record and its config are the ones to put back.
+func revertUpdate(st *enroll.State, reason string) (p *update.Probation, err error) {
+	cfg := updateConfig(st)
+	old := unconfirmedState(cfg.StateDir)
+	if armed, _ := update.LoadProbation(old); old == "" || armed == nil {
+		return update.Revert(cfg, reason)
+	}
+	dir := cfg.StateDir
+	cfg.StateDir = old
+	err = undoMove(dir, func() error {
+		p, err = update.Revert(cfg, reason)
+		return err
+	})
+	return p, err
+}
+
+// Package statedir's own, as variables so a test can stand in for Windows.
+var (
+	prepareDir       = statedir.Prepare
+	unconfirmedState = statedir.Unconfirmed
+	undoMove         = statedir.Undo
+	confirmMove      = statedir.Confirm
+)
 
 func checkProbationWithRevert(st *enroll.State, out *sayer, revert func(string) error) bool {
 	p, err := update.LoadProbation(st.DeviceDir())
@@ -182,6 +209,9 @@ func checkProbationWithRevert(st *enroll.State, out *sayer, revert func(string) 
 // test: not that the binary starts, which the service manager already
 // checks, but that it can still talk to the server that manages it.
 func passedProbation(st *enroll.State, out *sayer) {
+	if err := confirmMove(st.DeviceDir()); err != nil {
+		out.say("state directory: " + err.Error())
+	}
 	p, err := update.LoadProbation(st.DeviceDir())
 	if err != nil || p == nil {
 		return
@@ -251,7 +281,7 @@ func cmdUpdateRevert(args []string) error {
 	// the new binary ran but never reached the server, while this one
 	// means it could not stay running at all -- or that somebody was
 	// standing at the machine.
-	p, err := update.Revert(updateConfig(st), "restart limit or run by hand")
+	p, err := revertUpdate(st, "restart limit or run by hand")
 	if err != nil {
 		return err
 	}

@@ -1,0 +1,179 @@
+package statedir
+
+import (
+	"errors"
+	"os"
+	"path/filepath"
+	"strings"
+	"unsafe"
+
+	"golang.org/x/sys/windows"
+	"golang.org/x/sys/windows/registry"
+)
+
+// stateSDDL gives SYSTEM and Administrators everything and nobody else
+// anything. It is protected: Program Files lets every user read.
+const stateSDDL = "O:BAD:P(A;OICI;FA;;;SY)(A;OICI;FA;;;BA)"
+
+// eventSource is written by every setup since 0.1.0 and stays after the MSI
+// removes the agent.
+const eventSource = `SYSTEM\CurrentControlSet\Services\EventLog\Application\fog-agent`
+
+// Default is the state folder: agent, beside fog-agent.exe's own folder in
+// the 64-bit Program Files. The path comes from the registry, not from the
+// environment, which a user can change for programs they start.
+func Default() string {
+	k, err := registry.OpenKey(registry.LOCAL_MACHINE, `SOFTWARE\Microsoft\Windows\CurrentVersion`,
+		registry.QUERY_VALUE|registry.WOW64_64KEY)
+	if err == nil {
+		defer k.Close()
+		if pf, _, err := k.GetStringValue("ProgramFilesDir"); err == nil && filepath.IsAbs(pf) {
+			return filepath.Join(pf, "FOG", "agent")
+		}
+	}
+	return `C:\Program Files\FOG\agent`
+}
+
+func place() Place {
+	pd, err := windows.KnownFolderPath(windows.FOLDERID_ProgramData, 0)
+	if err != nil {
+		pd = `C:\ProgramData`
+	}
+	return Place{
+		Dir: Default(), Old: filepath.Join(pd, "FOG", "agent"),
+		Installed: installed, Make: Make, Read: read, Name: name,
+	}
+}
+
+// ours says whether dir is the default folder. A --dir that somebody chose
+// is theirs to protect.
+func ours(dir string) bool {
+	return strings.EqualFold(filepath.Clean(dir), Default())
+}
+
+func Prepare(dir string, reinstall bool) ([]string, error) {
+	if !ours(dir) {
+		return nil, nil
+	}
+	return place().Prepare(reinstall)
+}
+
+func Unconfirmed(dir string) string {
+	if !ours(dir) {
+		return ""
+	}
+	return place().Unconfirmed()
+}
+
+func Confirm(dir string) error {
+	if !ours(dir) {
+		return nil
+	}
+	return place().Confirm()
+}
+
+func Undo(_ string, revert func() error) error { return place().Undo(revert) }
+
+func installed() bool {
+	k, err := registry.OpenKey(registry.LOCAL_MACHINE, eventSource, registry.QUERY_VALUE)
+	if err != nil {
+		return false
+	}
+	k.Close()
+	return true
+}
+
+// Make creates the folder, or leaves one that is there. A --dir that
+// somebody chose is made with the permissions of the folder above it.
+func Make(path string) error {
+	if fi, err := os.Stat(path); err == nil && fi.IsDir() {
+		return nil
+	}
+	if !strings.EqualFold(filepath.Dir(filepath.Clean(path)), filepath.Dir(Default())) {
+		return os.MkdirAll(path, 0o700)
+	}
+	if err := os.MkdirAll(filepath.Dir(path), 0o755); err != nil {
+		return err
+	}
+	sd, err := windows.SecurityDescriptorFromString(stateSDDL)
+	if err != nil {
+		return err
+	}
+	p, err := windows.UTF16PtrFromString(path)
+	if err != nil {
+		return err
+	}
+	sa := windows.SecurityAttributes{SecurityDescriptor: sd}
+	sa.Length = uint32(unsafe.Sizeof(sa))
+	if err := windows.CreateDirectory(p, &sa); err != nil {
+		return &os.PathError{Op: "mkdir", Path: path, Err: err}
+	}
+	return nil
+}
+
+func read(path string) (Info, error) {
+	p, err := windows.UTF16PtrFromString(path)
+	if err != nil {
+		return Info{}, err
+	}
+	h, err := windows.CreateFile(p, windows.READ_CONTROL|windows.FILE_READ_ATTRIBUTES,
+		windows.FILE_SHARE_READ|windows.FILE_SHARE_WRITE|windows.FILE_SHARE_DELETE, nil, windows.OPEN_EXISTING,
+		windows.FILE_FLAG_BACKUP_SEMANTICS|windows.FILE_FLAG_OPEN_REPARSE_POINT, 0)
+	if errors.Is(err, windows.ERROR_FILE_NOT_FOUND) || errors.Is(err, windows.ERROR_PATH_NOT_FOUND) {
+		return Info{}, nil
+	}
+	if err != nil {
+		return Info{}, err
+	}
+	defer windows.CloseHandle(h)
+	var fi windows.ByHandleFileInformation
+	if err := windows.GetFileInformationByHandle(h, &fi); err != nil {
+		return Info{}, err
+	}
+	sd, err := windows.GetSecurityInfo(h, windows.SE_FILE_OBJECT,
+		windows.OWNER_SECURITY_INFORMATION|windows.DACL_SECURITY_INFORMATION)
+	if err != nil {
+		return Info{}, err
+	}
+	owner, _, err := sd.Owner()
+	if err != nil || owner == nil {
+		return Info{}, errors.New("no readable owner")
+	}
+	i := Info{
+		Exists: true,
+		Dir:    fi.FileAttributes&windows.FILE_ATTRIBUTE_DIRECTORY != 0,
+		Link:   fi.FileAttributes&windows.FILE_ATTRIBUTE_REPARSE_POINT != 0,
+		Owner:  owner.String(),
+	}
+	dacl, _, err := sd.DACL()
+	if err != nil || dacl == nil {
+		// No list at all lets everybody do everything.
+		i.ACEs = []ACE{{Type: aceAllowed, Mask: 0x10000000, SID: "S-1-1-0"}}
+		return i, nil
+	}
+	for n := range uint32(dacl.AceCount) {
+		var ace *windows.ACCESS_ALLOWED_ACE
+		if err := windows.GetAce(dacl, n, &ace); err != nil {
+			return Info{}, err
+		}
+		e := ACE{Type: ace.Header.AceType, Flags: ace.Header.AceFlags, Mask: uint32(ace.Mask)}
+		// Only these two types have the SID at SidStart.
+		if e.Type == aceAllowed || e.Type == aceDenied {
+			e.SID = (*windows.SID)(unsafe.Pointer(&ace.SidStart)).String()
+		}
+		i.ACEs = append(i.ACEs, e)
+	}
+	return i, nil
+}
+
+func name(sid string) string {
+	s, err := windows.StringToSid(sid)
+	if err != nil {
+		return sid
+	}
+	account, domain, _, err := s.LookupAccount("")
+	if err != nil {
+		return sid
+	}
+	return domain + `\` + account
+}
