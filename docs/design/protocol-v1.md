@@ -322,7 +322,7 @@ Two more blocks serve the reboot coordinator (design 0001 section 6):
 
 | Block | Source | Consumer |
 |---|---|---|
-| `task` | capability `taskreboot` (module `taskreboot`): the task waiting for this host in a state that needs it to boot into FOS, exactly what `Client\Jobs` answers the old client. `null` while none waits, so queueing or canceling a task moves the revision. `force` is FOG_TASK_FORCE_REBOOT | the coordinator records a reboot reason for the task, or withdraws it |
+| `task` | capability `taskreboot` (module `taskreboot`): the task waiting for this host in a state that needs it to boot into FOS, exactly what `Client\Jobs` answers the old client. `null` while none waits, so queueing or canceling a task moves the revision. `force` is FOG_TASK_FORCE_REBOOT. A WIM task on a Windows seat also carries `winpe`: the media id, the path, SHA-256 and size of each WinPE file, and the `web`, `pin` and `protocol` values of `fog.ini` ([0022](0022-local-winpe-boot.md) section 3). The key is absent for a Partclone task, for a task in progress, and when WinPE cannot run the task | the coordinator records a reboot reason for the task, or withdraws it. With `winpe` it stages WinPE and boots it locally, and falls back to PXE |
 | `reboot` | sent with any non-empty capability list. `grace` is FOG_GRACE_TIMEOUT, seconds | the countdown logged-in users get before a forced reboot |
 
 ### The reboot coordinator
@@ -344,7 +344,8 @@ and decides:
 | some | yes | reboot after `grace` seconds, message shown to users |
 
 The decision is reported as a result with capability `reboot`
-(`applied` when a reboot was requested, `pending_reboot` when it waited),
+(`applied` when a reboot is about to be requested, `pending_reboot` when it
+waited, then `failed` when the system refused the request),
 so the host's audit shows why the machine went down or why it did not.
 
 **Where this diverges from the old client:** the agent reboots **once per
@@ -353,6 +354,9 @@ not boot into FOS (boot order, no PXE on that segment), and the old
 client's answer, rebooting it again every check-in, takes the machine
 away from its user without fixing that. Cancel and re-queue the task to
 ask again; a new task is a new id.
+A WIM task may also boot once from the local disk, and gets one more reboot
+through PXE when that came back. So its longest sequence is three: PXE, local,
+PXE (0022 section 8).
 
 Two server-side facts that decide whether a capability appears at all:
 

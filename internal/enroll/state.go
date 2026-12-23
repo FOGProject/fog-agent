@@ -23,6 +23,7 @@ import (
 	"github.com/FOGProject/fog-agent/internal/reboot"
 	"github.com/FOGProject/fog-agent/internal/statedir"
 	"github.com/FOGProject/fog-agent/internal/usersession"
+	"github.com/FOGProject/fog-agent/internal/winpe"
 )
 
 // Files inside the state directory.
@@ -76,6 +77,14 @@ type Config struct {
 	// boot into FOS, and rebooting it again every poll fixes nothing;
 	// a new task (a new id) is a new request.
 	RebootedForTask int `json:"rebooted_for_task,omitempty"`
+	// LocalBootTask is the last task whose one local WinPE boot is used up:
+	// it was armed, or it could not be. Both ids stay when the task is gone
+	// for a poll. Design 0022 section 8 lists what clears them.
+	LocalBootTask int `json:"local_boot_task,omitempty"`
+	// WinPE is the local WinPE boot of the waiting task (design 0022). The
+	// hashes the agent arms against live here, in the restricted state
+	// directory.
+	WinPE *winpe.Record `json:"winpe,omitempty"`
 	// SoftwareChecked is when the software set was last converged. The
 	// drift check re-runs it after the server's interval even when the
 	// revision has not moved.
@@ -189,6 +198,7 @@ type State struct {
 	DirectoryCheck       *DirectoryCheck
 	DirectoryObservation *DirectoryObservation
 	DirectoryObservedAt  time.Time
+	HoldTaskReboot       bool // a poll staged WinPE: no task reboot until the next one; never persisted
 	Dir                  string
 	Key                  *ecdsa.PrivateKey
 	Identity             *identity.Host // identity recorded at key generation, nil if none

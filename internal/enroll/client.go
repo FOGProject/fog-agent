@@ -698,6 +698,18 @@ var errPayloadStalled = errors.New("payload stalled")
 // for "snapin", the file of one task, and fetching it is what marks the
 // task in progress on the server. One route for every kind of payload.
 func (c *Client) Payload(ctx context.Context, capability string, id int, w io.Writer) error {
+	return c.download(ctx, capability, fmt.Sprintf("/agent/v1/payload/%s/%d", capability, id), w)
+}
+
+// File streams a file under the FOG web root into w, for the WinPE media of
+// design 0022. ServerURL is that web root: the agent routes sit under it.
+// The channel is Payload's: pinned, no redirect, no total time limit.
+func (c *Client) File(ctx context.Context, path string, w io.Writer) error {
+	return c.download(ctx, "file", "/"+path, w)
+}
+
+// download is the GET behind Payload and File.
+func (c *Client) download(ctx context.Context, capability, path string, w io.Writer) error {
 	// The stall timer runs from the start of the request until the first
 	// body read, so it covers the connect and the wait for the headers.
 	// After that it runs only while a read waits on the server (see
@@ -718,7 +730,7 @@ func (c *Client) Payload(ctx context.Context, capability string, id int, w io.Wr
 		return nil
 	}
 
-	hr, err := http.NewRequestWithContext(ctx, http.MethodGet, fmt.Sprintf("%s/agent/v1/payload/%s/%d", c.ServerURL, capability, id), nil)
+	hr, err := http.NewRequestWithContext(ctx, http.MethodGet, c.ServerURL+path, nil)
 	if err != nil {
 		return err
 	}

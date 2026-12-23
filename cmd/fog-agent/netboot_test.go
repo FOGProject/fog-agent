@@ -191,7 +191,7 @@ func TestFindNetbootIsSwappable(t *testing.T) {
 // yieldsNow is the update gate with a 60-second grace. Grace sets only the
 // warning delay, so any value gives the same answer.
 func yieldsNow(pending []reboot.Reason) bool {
-	return updateYieldsToReboot(pending, reboot.Policy{Grace: 60})
+	return updateYieldsToReboot(pending, reboot.Policy{Grace: 60}, false)
 }
 
 // A task reason that is withheld never reboots the machine. If the update
