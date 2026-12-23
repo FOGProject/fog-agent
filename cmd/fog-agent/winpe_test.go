@@ -66,7 +66,7 @@ func (f *fakeWindows) NativeArch() (string, error) { f.calls++; return f.arch, n
 func (f *fakeWindows) UEFI() (bool, error)         { f.calls++; return f.uefi, nil }
 func (f *fakeWindows) VolumeOf(string) (string, string, error) {
 	f.calls++
-	return "C:", `\ProgramData\FOG\agent\winpe`, nil
+	return "C:", `\Program Files\FOG\agent\winpe`, nil
 }
 func (f *fakeWindows) FreeSpace(string) (uint64, error) { f.calls++; return f.free, nil }
 func (f *fakeWindows) Protected(context.Context, string) (bool, error) {
@@ -1290,7 +1290,7 @@ func TestAStagedTaskBootsLocallyWithNoNetworkEntry(t *testing.T) {
 				loader = `winload.efi`
 			}
 			wantSet := "/set " + rec.Loader + ` path \Windows\System32\Boot\` + loader
-			ramdisk := "/set " + rec.Loader + ` device ramdisk=[C:]\ProgramData\FOG\agent\winpe\boot.wim,` + rec.Device
+			ramdisk := "/set " + rec.Loader + ` device ramdisk=[C:]\Program Files\FOG\agent\winpe\boot.wim,` + rec.Device
 			if !slices.Contains(r.win.bcd, wantSet) || !slices.Contains(r.win.bcd, ramdisk) {
 				t.Errorf("bcd calls = %q", r.win.bcd)
 			}
@@ -1344,6 +1344,10 @@ func TestAMachineBackFromWinPEMakesOnePXEAttempt(t *testing.T) {
 }
 
 func TestARefusedRebootDisarmsAndACanceledTaskIsCleanedUp(t *testing.T) {
+	var log strings.Builder
+	saved := logOut
+	logOut = &log
+	t.Cleanup(func() { logOut = saved })
 	r := newWinPERig(t)
 	r.stage(r.block())
 	r.rebootErr = errors.New("refused")
@@ -1377,9 +1381,18 @@ func TestARefusedRebootDisarmsAndACanceledTaskIsCleanedUp(t *testing.T) {
 	if _, err := os.Stat(folder); !os.IsNotExist(err) {
 		t.Fatalf("the folder is still there: %v", err)
 	}
-	saved, err := enroll.Load(r.st.Dir)
-	if err != nil || saved.Config.WinPE != nil {
-		t.Fatalf("saved record = %+v, %v", saved.Config.WinPE, err)
+	if _, err := os.Stat(filepath.Dir(folder)); !os.IsNotExist(err) {
+		t.Errorf("an empty folder stays: %v", err)
+	}
+	if n := strings.Count(log.String(), "winpe: task 41 no longer waits for a local WinPE"); n != 1 {
+		t.Errorf("the removal is in the log %d times, want 1:\n%s", n, log.String())
+	}
+	if strings.Contains(log.String(), "reboot: applied") || !strings.Contains(log.String(), "reboot: preparing") {
+		t.Errorf("the log calls a refused reboot applied:\n%s", log.String())
+	}
+	onDisk, err := enroll.Load(r.st.Dir)
+	if err != nil || onDisk.Config.WinPE != nil {
+		t.Fatalf("saved record = %+v, %v", onDisk.Config.WinPE, err)
 	}
 }
 

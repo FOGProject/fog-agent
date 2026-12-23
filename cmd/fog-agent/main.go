@@ -2154,7 +2154,12 @@ func coordinateForPlatform(ctx context.Context, st *enroll.State, client *enroll
 	if refusal != "" {
 		detail += "; task reboot withheld: " + refusal
 	}
-	out.say(fmt.Sprintf("reboot: %s (%s%s)", status, detail, map[bool]string{true: ", mode " + d.Mode, false: ""}[d.Reboot]))
+	if d.Reboot {
+		// Not "applied": the arming below can still refuse.
+		out.say(fmt.Sprintf("reboot: preparing (%s, mode %s)", detail, d.Mode))
+	} else {
+		out.say(fmt.Sprintf("reboot: %s (%s)", status, detail))
+	}
 	if _, err := client.Result(ctx, enroll.ResultRequest{
 		Revision: st.Config.AppliedRevision, Capability: "reboot", Status: status, Detail: detail,
 	}); err != nil {

@@ -88,6 +88,9 @@ func winpeSync(ctx context.Context, st *enroll.State, client *enroll.Client, tas
 			st.Config.RebootedForTask = 0
 			winpeFail(st, out, id, errors.New("Windows started again and the task still waits, so WinPE did not run; watch the screen at the next boot, and check Secure Boot and the WinPE media"))
 		case id == 0 || rec.TaskID != id || task.WinPE == nil:
+			if !rec.Removing {
+				out.say(fmt.Sprintf("winpe: task %d no longer waits for a local WinPE; removing the staged files", rec.TaskID))
+			}
 			winpeDrop(st, out)
 		}
 	}

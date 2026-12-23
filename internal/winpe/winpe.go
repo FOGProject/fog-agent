@@ -588,6 +588,11 @@ func Remove(rec *Record, sys System) error {
 	if err := os.RemoveAll(rec.Folder); err != nil {
 		return fmt.Errorf("the local WinPE files could not be deleted; check %s", rec.Folder)
 	}
+	// The folder above goes with the last staging. This fails, as it should,
+	// while another profile has one.
+	if parent := filepath.Dir(rec.Folder); filepath.Base(parent) == FolderName {
+		_ = os.Remove(parent)
+	}
 	rec.Folder = ""
 	return nil
 }

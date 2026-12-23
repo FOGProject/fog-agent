@@ -79,8 +79,8 @@ BitLocker check in rule 4, the folder names in rule 6, and rule 7.
    full control.
    Administrators can read. Nobody else has access. The folder is deleted and
    created again for each staging, so an older ACL or file never survives.
-   It is not `%ProgramData%\FOG\winpe`, because a normal user can create a
-   folder in `%ProgramData%\FOG` first and own it.
+   On Windows that is `C:\Program Files\FOG\agent\winpe`, where only an
+   administrator can create a folder ([0005](0005-packaging.md), decision 13).
 7. **The parent folders are checked too, at staging and at arming.** The BCD
    entry holds a path. So the agent refuses when an account other than SYSTEM,
    Administrators or TrustedInstaller owns a parent folder, or can delete,
@@ -225,13 +225,14 @@ The agent removes the BCD objects, the folder and the record when the task is
 gone, is another task, no longer carries `winpe`, or fails locally. It
 clears the boot sequences first if it had armed, with the exception in
 section 7, and discards a leftover DISM mount. A failed removal is logged and
-tried again on the next poll. The empty `winpe` folder stays.
+tried again on the next poll. The `winpe` folder goes with the last
+staging in it.
 
 When `config.json` is lost, the record of the two GUIDs is lost too. The BCD
 objects then stay. They are not in the boot menu and nothing selects them.
 
 A deploy replaces the disk, so nothing is left to clean. A capture runs from
-RAM. The FOG script excludes `\ProgramData\FOG\agent\winpe` from the image.
+RAM. The FOG script excludes `\Program Files\FOG\agent\winpe` from the image.
 
 ## 10. Compatibility
 
