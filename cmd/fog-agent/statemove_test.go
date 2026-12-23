@@ -29,11 +29,11 @@ func movedState(t *testing.T, armed bool) (st *enroll.State, old string, undone 
 	}
 	u, m := unconfirmedState, undoMove
 	t.Cleanup(func() { unconfirmedState, undoMove = u, m })
-	unconfirmedState = func(dir string) string {
+	unconfirmedState = func(dir string) (string, error) {
 		if dir != st.Dir {
 			t.Errorf("asked about %s", dir)
 		}
-		return old
+		return old, nil
 	}
 	undoMove = func(dir string, revert func() error) error { *undone = true; return revert() }
 	return st, old, undone
@@ -57,6 +57,18 @@ func TestARevertOfALaterUpdateLeavesTheMoveAlone(t *testing.T) {
 	p, err := revertUpdate(st, "test")
 	if err == nil || p == nil || p.From != "0.1.52" || *undone {
 		t.Fatalf("p=%+v err=%v undone=%v", p, err, *undone)
+	}
+}
+
+func TestNoRevertToAVersionThatLostItsState(t *testing.T) {
+	st, _, undone := movedState(t, true)
+	gone := errors.New("gone")
+	unconfirmedState = func(string) (string, error) { return "", gone }
+	if err := update.Arm(update.Config{StateDir: st.Dir}, update.Probation{From: "0.1.51", To: "0.1.52", Deadline: time.Now()}); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := revertUpdate(st, "test"); !errors.Is(err, gone) || *undone {
+		t.Fatalf("err=%v undone=%v", err, *undone)
 	}
 }
 

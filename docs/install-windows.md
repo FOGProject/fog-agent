@@ -249,6 +249,15 @@ say which path is the cause. An install without `SERVER` fails for the same
 reason. Install the agent again with `SERVER`. It starts empty, and the
 host enrolls again. Delete the old directory by hand.
 
+An administrator's own account can own a file there, for example after
+`takeown`. The agent refuses that file too. If you are sure of the content, give
+it to Administrators, and the next start moves it:
+
+    icacls "%ProgramData%\FOG" /setowner *S-1-5-32-544 /T
+
+After `fog-agent service uninstall` with an older version, an install by the
+MSI does not use the old directory either, and the host enrolls again.
+
 The server cannot set a Windows host back to a version before v0.1.52. An older
 version finds no state. Only the automatic rollback of the update that moved the
 state can do that.

@@ -172,7 +172,10 @@ func checkProbation(st *enroll.State, out *sayer) bool {
 // so its record and its config are the ones to put back.
 func revertUpdate(st *enroll.State, reason string) (p *update.Probation, err error) {
 	cfg := updateConfig(st)
-	old := unconfirmedState(cfg.StateDir)
+	old, err := unconfirmedState(cfg.StateDir)
+	if err != nil {
+		return nil, err
+	}
 	if armed, _ := update.LoadProbation(old); old == "" || armed == nil {
 		return update.Revert(cfg, reason)
 	}
@@ -188,8 +191,8 @@ func revertUpdate(st *enroll.State, reason string) (p *update.Probation, err err
 // revertFailedMove is the probation check of an update that cannot move the
 // state here, and so never gets to checkProbation.
 func revertFailedMove(dir string, out *sayer) bool {
-	old := unconfirmedState(dir)
-	if old == "" {
+	old, err := unconfirmedState(dir)
+	if err != nil || old == "" {
 		return false
 	}
 	p, err := update.LoadProbation(old)

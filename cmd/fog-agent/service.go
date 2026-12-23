@@ -6,6 +6,7 @@ import (
 	"strings"
 
 	"github.com/FOGProject/fog-agent/internal/enroll"
+	"github.com/FOGProject/fog-agent/internal/statedir"
 )
 
 // The service's log: what the Windows service writes instead of stderr.
@@ -24,7 +25,7 @@ const (
 // directory that is C:\Program Files\FOG\fog-agent.log, the successor to
 // the legacy client's C:\fog.log.
 func logPath(dir string) string {
-	return filepath.Join(filepath.Dir(filepath.Clean(dir)), logName)
+	return filepath.Join(statedir.LogDir(dir), logName)
 }
 
 // dirArg is the --dir the service was registered with, or the default.

@@ -83,6 +83,15 @@ func (m *machine) prepare(reinstall bool) []string {
 	return notes
 }
 
+// unconfirmed is Unconfirmed, with "error" for an error.
+func (m *machine) unconfirmed() string {
+	old, err := m.Unconfirmed()
+	if err != nil {
+		return "error"
+	}
+	return old
+}
+
 func (m *machine) has(dir, name, want string) {
 	m.t.Helper()
 	b, err := os.ReadFile(filepath.Join(dir, name))
@@ -119,7 +128,7 @@ func TestAFirstInstallNeverReadsTheOldFolder(t *testing.T) {
 	m.installed = false
 	m.oldState()
 	m.Read = func(p string) (Info, error) { t.Fatalf("read %s", p); return Info{}, nil }
-	if notes := m.prepare(true); len(notes) != 0 {
+	if notes := m.prepare(true); len(notes) != 1 || !strings.Contains(notes[0], "is not used") {
 		t.Errorf("notes = %q", notes)
 	}
 	m.has(m.Dir, configFile, "")
@@ -275,13 +284,21 @@ func TestConfirmDeletesTheOldState(t *testing.T) {
 		t.Fatalf("Confirm with nothing moved: %v", err)
 	}
 	m.prepare(false)
-	if m.Unconfirmed() != m.Old {
+	if m.unconfirmed() != m.Old {
 		t.Fatal("the move counts as confirmed at once")
+	}
+	r := osRemoveAll
+	t.Cleanup(func() { osRemoveAll = r })
+	osRemoveAll = func(p string) error {
+		if exists(filepath.Join(p, armedFile)) {
+			t.Error("a stop in here leaves a record that reverts to half a state")
+		}
+		return r(p)
 	}
 	if err := m.Confirm(); err != nil {
 		t.Fatal(err)
 	}
-	if exists(m.Old) || m.Unconfirmed() != "" {
+	if exists(m.Old) || m.unconfirmed() != "" {
 		t.Fatal("the old state is still there")
 	}
 	m.has(filepath.Dir(m.Old), "fog-agent.log", "log")
@@ -354,16 +371,16 @@ func TestARenameThatFailsForAWhile(t *testing.T) {
 	if _, err := m.Prepare(false); !errors.Is(err, ErrMove) {
 		t.Fatalf("err = %v, want ErrMove", err)
 	}
-	if m.Unconfirmed() != m.Old {
+	if m.unconfirmed() != m.Old {
 		t.Fatal("a rollback does not find the old state after a failed move")
 	}
 	m.says[m.Old] = Info{Exists: true, Dir: true, Owner: user}
-	if m.Unconfirmed() != "" {
+	if m.unconfirmed() != "" {
 		t.Fatal("a rollback works in a folder that a user owns")
 	}
 	delete(m.says, m.Old)
 	m.installed = false
-	if m.Unconfirmed() != "" {
+	if m.unconfirmed() != "" {
 		t.Fatal("a rollback works in a folder that no agent made")
 	}
 }
@@ -405,4 +422,38 @@ func TestUndoWithNothingInPlace(t *testing.T) {
 	}
 	m.has(m.Dir, configFile, "state")
 	m.has(m.Dir, "left", "")
+}
+
+func TestNoWayBackToAnOldFolderThatIsGoneOrNotTrusted(t *testing.T) {
+	m := newMachine(t)
+	m.oldState()
+	m.prepare(false)
+	m.says[m.Old] = Info{Exists: true, Dir: true, Owner: user}
+	if got := m.unconfirmed(); got != "error" {
+		t.Errorf("not trusted: %q", got)
+	}
+	delete(m.says, m.Old)
+	if err := os.RemoveAll(m.Old); err != nil {
+		t.Fatal(err)
+	}
+	if got := m.unconfirmed(); got != "error" {
+		t.Errorf("gone: %q", got)
+	}
+}
+
+func TestClosed(t *testing.T) {
+	m := newMachine(t)
+	run := filepath.Join(t.TempDir(), "FOGAgentCache")
+	left := filepath.Join(run, "snapins", "3", "left.exe")
+	if err := m.Closed(run); err != nil || !exists(run) {
+		t.Fatal(err)
+	}
+	m.write(left, "x")
+	if err := m.Closed(run); err != nil || !exists(left) {
+		t.Fatalf("a trusted folder was emptied: %v", err)
+	}
+	m.says[run] = Info{Exists: true, Dir: true, Owner: local, ACEs: []ACE{{Mask: 0x2, SID: users}}}
+	if err := m.Closed(run); err != nil || exists(left) || !exists(run) {
+		t.Fatalf("a folder that users can write to was kept: %v", err)
+	}
 }

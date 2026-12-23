@@ -32,10 +32,12 @@ const (
 // trust: a full disk, or a scanner that holds a file.
 var ErrMove = errors.New("the state could not be moved")
 
-// Variables so a test can fail a rename without waiting.
+// Variables so a test can fail a rename without waiting, and see what is
+// there when the old state goes.
 var (
-	osRename = os.Rename
-	pause    = time.Second
+	osRename    = os.Rename
+	osRemoveAll = os.RemoveAll
+	pause       = time.Second
 )
 
 // rename tries for a few seconds: on Windows a scanner that has a file open
@@ -113,7 +115,11 @@ func (p Place) Prepare(reinstall bool) ([]string, error) {
 		return nil, nil
 	}
 	if !p.Installed() {
-		return nil, p.Make(p.Dir)
+		var notes []string
+		if exists(p.Old) {
+			notes = []string{p.Old + " was there before this install and is not used; delete it if no agent needs it"}
+		}
+		return notes, p.Make(p.Dir)
 	}
 	old, err := p.Read(p.Old)
 	if err != nil {
@@ -295,18 +301,32 @@ func writeSync(path string, b []byte) error {
 }
 
 // Unconfirmed is the old folder while a rollback may still need it, or "".
-// That is also so when the move itself failed.
-func (p Place) Unconfirmed() string {
-	if !exists(p.Old) {
-		return ""
+// That is also so when the move itself failed. It is an error when the state
+// was moved and the old folder is gone or no longer to be trusted: the
+// version that uses it must not come back.
+func (p Place) Unconfirmed() (string, error) {
+	switch {
+	case exists(filepath.Join(p.Dir, movedFile)):
+		if err := p.trustOld(); err != nil {
+			return "", fmt.Errorf("the previous version has no state to go back to: %w", err)
+		}
+		return p.Old, nil
+	case !exists(filepath.Join(p.Dir, configFile)) && p.Installed() && p.trustOld() == nil:
+		return p.Old, nil
 	}
-	if exists(filepath.Join(p.Dir, movedFile)) {
-		return p.Old
+	return "", nil
+}
+
+// Closed leaves an empty or a trusted folder at path. The one that is there
+// stays only if no other account could have changed it.
+func (p Place) Closed(path string) error {
+	if p.trust(path, true, writeRights, true) == nil {
+		return nil
 	}
-	if !exists(filepath.Join(p.Dir, configFile)) && p.Installed() && p.trustOld() == nil {
-		return p.Old
+	if err := os.RemoveAll(path); err != nil {
+		return err
 	}
-	return ""
+	return p.Make(path)
 }
 
 // CheckOld is for a service that was registered with --dir and the old
@@ -334,7 +354,7 @@ func (p Place) Confirm() error {
 		if err := os.Remove(filepath.Join(p.Old, armedFile)); err != nil && !errors.Is(err, os.ErrNotExist) {
 			return fmt.Errorf("deleting the old state: %w", err)
 		}
-		if err := os.RemoveAll(p.Old); err != nil {
+		if err := osRemoveAll(p.Old); err != nil {
 			return fmt.Errorf("deleting the old state: %w", err)
 		}
 	}

@@ -64,9 +64,9 @@ func Prepare(dir string, reinstall bool) ([]string, error) {
 	return p.Prepare(reinstall)
 }
 
-func Unconfirmed(dir string) string {
+func Unconfirmed(dir string) (string, error) {
 	if !ours(dir) {
-		return ""
+		return "", nil
 	}
 	return place().Unconfirmed()
 }
@@ -94,7 +94,9 @@ func RunDir(dir string) (string, error) {
 		return "", err
 	}
 	run := filepath.Join(win, "FOGAgentCache")
-	if err := makeClosed(run); err != nil {
+	p := place()
+	p.Make = makeClosed
+	if err := p.Closed(run); err != nil {
 		return "", err
 	}
 	if rel != "." {
@@ -102,6 +104,16 @@ func RunDir(dir string) (string, error) {
 		run = filepath.Join(run, fmt.Sprintf("%x", sha256.Sum256([]byte(rel)))[:8])
 	}
 	return run, nil
+}
+
+// LogDir is the folder for the log of the state in dir: the one above it. A
+// service that stays in the old folder logs beside the new one, because
+// every user can put a link in ProgramData\FOG.
+func LogDir(dir string) string {
+	if strings.EqualFold(filepath.Clean(dir), place().Old) {
+		dir = Default()
+	}
+	return filepath.Dir(filepath.Clean(dir))
 }
 
 func installed() bool {

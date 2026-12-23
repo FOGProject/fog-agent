@@ -90,3 +90,15 @@ func TestTheFloorDoesNotExcludeTheFirstSelfUpdatingRelease(t *testing.T) {
 			"check; got %q", res.Detail)
 	}
 }
+
+// A build between two releases, or one with no version, counts as older than
+// the last release. The floor holds for it too.
+func TestTheFloorHoldsForABuildThatIsNotARelease(t *testing.T) {
+	for _, current := range []string{"dev", "0.1.51-3-gabc", "0.1.52", "0.1.52-lab1"} {
+		res, _ := update.Run(context.Background(), update.Desired{Version: "0.1.51"},
+			update.Config{Current: current, MinDowngrade: firstMovedVersion, Now: time.Now})
+		if !strings.Contains(res.Detail, update.DetailBelowFloor) {
+			t.Errorf("%s may become 0.1.51: %s", current, res.Detail)
+		}
+	}
+}
