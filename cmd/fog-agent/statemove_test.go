@@ -35,7 +35,7 @@ func movedState(t *testing.T, armed bool) (st *enroll.State, old string, undone 
 		}
 		return old, nil
 	}
-	undoMove = func(dir string, revert func() error) error { *undone = true; return revert() }
+	undoMove = func(revert func() error) error { *undone = true; return revert() }
 	return st, old, undone
 }
 
@@ -103,12 +103,19 @@ func TestAMoveThatFailsGoesBackAfterTheDeadline(t *testing.T) {
 	p := prepareDir
 	t.Cleanup(func() { prepareDir = p })
 	st, old, _ := movedState(t, true)
-	prepareDir = func(string, bool) ([]string, error) { return nil, statedir.ErrMove }
+	prepareDir = func(string, bool) ([]string, error) { return []string{"a note"}, statedir.ErrMove }
+	var said strings.Builder
+	before := logOut
+	logOut = &said
+	t.Cleanup(func() { logOut = before })
 	var reverted bool
-	undoMove = func(string, func() error) error { reverted = true; return nil }
+	undoMove = func(func() error) error { reverted = true; return nil }
 	args := []string{"--dir", st.Dir}
 	if err := startAgent(t.Context(), args); !errors.Is(err, errUpdated) || !reverted {
 		t.Fatalf("err=%v reverted=%v", err, reverted)
+	}
+	if !strings.Contains(said.String(), "a note") {
+		t.Errorf("the note was dropped: %q", said.String())
 	}
 	reverted = false
 	prepareDir = func(string, bool) ([]string, error) { return nil, errors.New("refused") }
@@ -219,6 +226,7 @@ func TestARefusedFolderIsNotOpened(t *testing.T) {
 		"setup":               {cmdSetup, nil, false},
 		"setup with a server": {cmdSetup, []string{"--server", "https://fog.example.org/fog"}, true},
 		"run":                 {cmdRun, nil, false},
+		"enroll":              {cmdEnroll, []string{"--server", "https://fog.example.org/fog"}, false},
 		"run with a server":   {cmdRun, []string{"--server", "https://fog.example.org/fog"}, false},
 	} {
 		t.Run(name, func(t *testing.T) {

@@ -16,6 +16,8 @@ import (
 	"path/filepath"
 	"slices"
 	"time"
+
+	"github.com/FOGProject/fog-agent/internal/provider/update"
 )
 
 const (
@@ -24,8 +26,6 @@ const (
 	// not reached the server yet. Until then the old folder stays as it
 	// was, for a rollback to the version that uses it.
 	movedFile = "moved-from-programdata"
-	// armedFile is package update's record of an update on probation.
-	armedFile = "update-probation.json"
 )
 
 // ErrMove is a move that failed for a reason that has nothing to do with
@@ -52,7 +52,7 @@ func rename(from, to string) error {
 }
 
 // workDirs hold downloads. They are fetched again, not moved.
-var workDirs = []string{"snapins", "software-snapins", "winget-manifest", "winpe"}
+var workDirs = []string{"snapins", "software-snapins", "winget-manifest"}
 
 // Info is what one file or folder says about itself, not about what a link
 // points to.
@@ -119,14 +119,11 @@ func (p Place) Prepare(reinstall bool) ([]string, error) {
 		if exists(p.Old) {
 			notes = []string{p.Old + " was there before this install and is not used; delete it if no agent needs it"}
 		}
-		return notes, p.Make(p.Dir)
+		return notes, p.makeDir()
 	}
-	old, err := p.Read(p.Old)
-	if err != nil {
-		return nil, unreadable(p.Old, err)
-	}
-	if !old.Exists {
-		return nil, p.Make(p.Dir)
+	// An error here is trustOld's to report.
+	if old, err := p.Read(p.Old); err == nil && !old.Exists {
+		return nil, p.makeDir()
 	}
 	if err := p.trustOld(); err != nil {
 		if inUse {
@@ -136,10 +133,10 @@ func (p Place) Prepare(reinstall bool) ([]string, error) {
 		if !reinstall {
 			return nil, fmt.Errorf("%w. A user could have changed the server this agent obeys, so it does not start. Install the agent again with the SERVER option", err)
 		}
-		return []string{fmt.Sprintf("%v. Nothing in it is used and this host enrolls again; delete %s", err, p.Old)}, p.Make(p.Dir)
+		return []string{fmt.Sprintf("%v. Nothing in it is used and this host enrolls again; delete %s", err, p.Old)}, p.makeDir()
 	}
 	if !exists(filepath.Join(p.Old, configFile)) {
-		return nil, p.Make(p.Dir)
+		return nil, p.makeDir()
 	}
 	if err := p.move(); err != nil {
 		return nil, fmt.Errorf("%w from %s to %s: %w; check the free space and the permissions of %s", ErrMove, p.Old, p.Dir, err, filepath.Dir(p.Dir))
@@ -347,18 +344,36 @@ func (p Place) Confirm() error {
 	}
 	if exists(p.Old) {
 		if err := p.trustOld(); err != nil {
-			return errors.Join(fmt.Errorf("%w; it was left in place", err), os.Remove(marker))
+			return errors.Join(fmt.Errorf("%w; it was left in place", err), p.unmark())
 		}
 		// The record first. Without it no revert goes back to a folder that
 		// is half deleted.
-		if err := os.Remove(filepath.Join(p.Old, armedFile)); err != nil && !errors.Is(err, os.ErrNotExist) {
-			return fmt.Errorf("deleting the old state: %w", err)
+		if err := update.ClearProbation(p.Old); err != nil && !errors.Is(err, os.ErrNotExist) {
+			return p.notDeleted(err)
 		}
 		if err := osRemoveAll(p.Old); err != nil {
-			return fmt.Errorf("deleting the old state: %w", err)
+			return p.notDeleted(err)
 		}
 	}
-	return os.Remove(marker)
+	return p.unmark()
+}
+
+func (p Place) unmark() error {
+	if err := os.Remove(filepath.Join(p.Dir, movedFile)); err != nil {
+		return fmt.Errorf("deleting %s in %s: %w; check the permissions of the folder", movedFile, p.Dir, err)
+	}
+	return nil
+}
+
+func (p Place) notDeleted(err error) error {
+	return fmt.Errorf("deleting the old state %s: %w; check which program holds a file there. The next poll tries again", p.Old, err)
+}
+
+func (p Place) makeDir() error {
+	if err := p.Make(p.Dir); err != nil {
+		return fmt.Errorf("creating %s: %w; run this as an administrator and check the permissions of %s", p.Dir, err, filepath.Dir(p.Dir))
+	}
+	return nil
 }
 
 // Undo runs revert, which puts back the version that uses the old folder,
@@ -368,13 +383,13 @@ func (p Place) Confirm() error {
 func (p Place) Undo(revert func() error) error {
 	aside := p.Dir + ".reverted"
 	if err := os.RemoveAll(aside); err != nil {
-		return err
+		return fmt.Errorf("deleting %s: %w; check which program holds a file there", aside, err)
 	}
 	if !exists(p.Dir) {
 		return revert()
 	}
 	if err := rename(p.Dir, aside); err != nil {
-		return err
+		return fmt.Errorf("renaming %s: %w; check which program holds a file there", p.Dir, err)
 	}
 	if err := revert(); err != nil {
 		// Another part of this process may have made an empty one.

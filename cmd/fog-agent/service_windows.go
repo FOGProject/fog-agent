@@ -269,12 +269,8 @@ func serviceInstall(args []string) error {
 		s.Close()
 		return errors.New("the service is already installed; `service uninstall` first")
 	}
-	notes, err := prepareDir(*f.dir, *f.server != "")
-	if err != nil {
+	if err := settleDir(*f.dir, *f.server != "", &sayer{}); err != nil {
 		return err
-	}
-	for _, n := range notes {
-		fmt.Fprintln(logOut, "state directory: "+n)
 	}
 	// The state directory and the first enrollment attempt are the same
 	// work the MSI does through `setup`; only the service registration
@@ -333,11 +329,7 @@ func installBinary() (string, error) {
 	if src, err = filepath.EvalSymlinks(src); err != nil {
 		return "", err
 	}
-	pf := os.Getenv("ProgramFiles")
-	if pf == "" {
-		pf = `C:\Program Files`
-	}
-	dst := filepath.Join(pf, "FOG", "fog-agent.exe")
+	dst := filepath.Join(filepath.Dir(enroll.DefaultDir), "fog-agent.exe")
 	if strings.EqualFold(src, dst) {
 		return dst, nil
 	}

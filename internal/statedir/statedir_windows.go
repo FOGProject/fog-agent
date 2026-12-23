@@ -21,8 +21,8 @@ const stateSDDL = "O:BAD:P(A;OICI;FA;;;SY)(A;OICI;FA;;;BA)"
 // removes the agent.
 const eventSource = `SYSTEM\CurrentControlSet\Services\EventLog\Application\fog-agent`
 
-// Default is the state folder: agent, beside fog-agent.exe's own folder in
-// the 64-bit Program Files. The path comes from the registry, not from the
+// Default is the state folder: agent, beside fog-agent.exe in the 64-bit
+// Program Files. The path comes from the registry, not from the
 // environment, which a user can change for programs they start.
 func Default() string {
 	k, err := registry.OpenKey(registry.LOCAL_MACHINE, `SOFTWARE\Microsoft\Windows\CurrentVersion`,
@@ -43,7 +43,7 @@ func place() Place {
 	}
 	return Place{
 		Dir: Default(), Old: filepath.Join(pd, "FOG", "agent"),
-		Installed: installed, Make: Make, Read: read, Name: name,
+		Installed: installed, Make: makeClosed, Read: read, Name: name,
 	}
 }
 
@@ -78,7 +78,7 @@ func Confirm(dir string) error {
 	return place().Confirm()
 }
 
-func Undo(_ string, revert func() error) error { return place().Undo(revert) }
+func Undo(revert func() error) error { return place().Undo(revert) }
 
 // RunDir is the folder to run payloads of the state in dir from. It is not
 // the state folder: "Program Files" has a space, and a snapin's arguments
@@ -94,10 +94,8 @@ func RunDir(dir string) (string, error) {
 		return "", err
 	}
 	run := filepath.Join(win, "FOGAgentCache")
-	p := place()
-	p.Make = makeClosed
-	if err := p.Closed(run); err != nil {
-		return "", err
+	if err := place().Closed(run); err != nil {
+		return "", fmt.Errorf("preparing %s: %w; check its permissions and which program holds a file there", run, err)
 	}
 	if rel != "." {
 		// A credential profile. Task ids are per server.

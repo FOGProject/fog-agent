@@ -72,6 +72,7 @@ func (m *machine) oldState() {
 	m.write(filepath.Join(m.Old, "key.pem"), "key")
 	m.write(filepath.Join(m.Old, "profiles", "pin", "cert.pem"), "cert")
 	m.write(filepath.Join(m.Old, "snapins", "3", "big.exe"), "payload")
+	m.write(filepath.Join(m.Old, "winget-manifest", "m.yaml"), "download")
 }
 
 func (m *machine) prepare(reinstall bool) []string {
@@ -109,7 +110,7 @@ func TestAHealthyStateMovesOnce(t *testing.T) {
 	m.has(m.Dir, configFile, "server A")
 	m.has(m.Dir, "key.pem", "key")
 	m.has(m.Dir, "profiles/pin/cert.pem", "cert")
-	if exists(filepath.Join(m.Dir, "snapins")) {
+	if exists(filepath.Join(m.Dir, "snapins")) || exists(filepath.Join(m.Dir, "winget-manifest")) {
 		t.Error("a download folder was copied")
 	}
 	m.has(m.Old, configFile, "server A")
@@ -225,10 +226,16 @@ func TestAnUnreadableOldFolderIsRefused(t *testing.T) {
 	if _, err := m.Prepare(false); err == nil || exists(m.Dir) {
 		t.Fatalf("err = %v", err)
 	}
+	// A user who owns the folder can lock SYSTEM out. That must not stop the
+	// install that repairs the machine.
 	m.Read = func(string) (Info, error) { return Info{}, errors.New("access denied") }
-	if _, err := m.Prepare(true); err == nil || exists(m.Dir) {
+	if _, err := m.Prepare(false); err == nil || exists(m.Dir) {
 		t.Fatalf("err = %v", err)
 	}
+	if notes := m.prepare(true); len(notes) != 1 || !strings.Contains(notes[0], "enrolls again") {
+		t.Fatalf("notes = %q", notes)
+	}
+	m.has(m.Dir, configFile, "")
 }
 
 func TestNothingToMove(t *testing.T) {
@@ -279,7 +286,7 @@ func TestConfirmDeletesTheOldState(t *testing.T) {
 	m := newMachine(t)
 	m.oldState()
 	m.write(filepath.Join(filepath.Dir(m.Old), "fog-agent.log"), "log")
-	m.write(filepath.Join(m.Old, armedFile), "{}")
+	m.write(filepath.Join(m.Old, "update-probation.json"), "{}")
 	if err := m.Confirm(); err != nil || !exists(m.Old) {
 		t.Fatalf("Confirm with nothing moved: %v", err)
 	}
@@ -290,7 +297,7 @@ func TestConfirmDeletesTheOldState(t *testing.T) {
 	r := osRemoveAll
 	t.Cleanup(func() { osRemoveAll = r })
 	osRemoveAll = func(p string) error {
-		if exists(filepath.Join(p, armedFile)) {
+		if exists(filepath.Join(p, "update-probation.json")) {
 			t.Error("a stop in here leaves a record that reverts to half a state")
 		}
 		return r(p)

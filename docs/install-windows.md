@@ -136,15 +136,15 @@ ends. To wait for it and read its exit code, run it through `Start-Process`:
 - puts `fog-agent.exe` in `%ProgramFiles%\FOG`
 - runs `fog-agent setup` as SYSTEM, which settles the server URL and what
   to trust in `%ProgramFiles%\FOG\agent`, which only SYSTEM and
-  Administrators can open, and makes the first enrollment request. Where a fingerprint was confirmed rather than a file given, this
-  step fetches the certificate again itself and refuses anything that does
+  Administrators can open, and makes the first enrollment request. Where a
+  fingerprint was confirmed rather than a file given, this step fetches the certificate again itself and refuses anything that does
   not match: the wizard runs unelevated and hands across the fingerprint
   only, never the certificate. For a certificate the computer already
   trusts, this step makes that check again itself. A server that does not answer at install
   time is not an install failure: the token is kept and the service keeps
   trying. A bad CA path, a fingerprint that does not match, or an
-  unwritable directory fails the install, with the reason in the msiexec
-  log
+  unwritable directory fails the install, with the reason in
+  `C:\Program Files\FOG\fog-agent.log`
 - registers the service (automatic start) and starts it
 
 A newer MSI installed over an older one replaces the binary in place and

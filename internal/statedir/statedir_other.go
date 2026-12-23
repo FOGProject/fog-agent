@@ -16,7 +16,7 @@ func Unconfirmed(string) (string, error) { return "", nil }
 
 func Confirm(string) error { return nil }
 
-func Undo(_ string, revert func() error) error { return revert() }
+func Undo(revert func() error) error { return revert() }
 
 func Make(path string) error { return os.MkdirAll(path, 0o700) }
 

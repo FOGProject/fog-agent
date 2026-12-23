@@ -176,12 +176,16 @@ func revertUpdate(st *enroll.State, reason string) (p *update.Probation, err err
 	if err != nil {
 		return nil, err
 	}
-	if armed, _ := update.LoadProbation(old); old == "" || armed == nil {
+	if old == "" {
 		return update.Revert(cfg, reason)
 	}
-	dir := cfg.StateDir
+	if armed, err := update.LoadProbation(old); err != nil {
+		return nil, err
+	} else if armed == nil {
+		return update.Revert(cfg, reason)
+	}
 	cfg.StateDir = old
-	err = undoMove(dir, func() error {
+	err = undoMove(func() error {
 		p, err = update.Revert(cfg, reason)
 		return err
 	})
@@ -251,27 +255,20 @@ func passedProbation(st *enroll.State, out *sayer) {
 	if err != nil {
 		return
 	}
-	// Last, and only with no probation left: after it a revert has no old
-	// state to go back to.
-	defer func() {
-		if left, err := update.LoadProbation(st.DeviceDir()); err != nil || left != nil {
+	if p != nil {
+		// Probation is device-wide: a successful authenticated poll from any
+		// profile proves the new binary can still talk to a managing server.
+		// ProfileSPKI only routes the rollback report (see reportRevert).
+		if err := update.ClearProbation(st.DeviceDir()); err != nil {
+			out.say("update: clearing probation: " + err.Error())
 			return
 		}
-		if err := confirmMove(st.DeviceDir()); err != nil {
-			out.say("state directory: " + err.Error())
-		}
-	}()
-	if p == nil {
-		return
+		out.say(fmt.Sprintf("update: %s polled successfully; %s -> %s is now the installed version", p.To, p.From, p.To))
 	}
-	// Probation is device-wide: a successful authenticated poll from any
-	// profile proves the new binary can still talk to a managing server.
-	// ProfileSPKI only routes the rollback report (see reportRevert).
-	if err := update.ClearProbation(st.DeviceDir()); err != nil {
-		out.say("update: clearing probation: " + err.Error())
-		return
+	// Last: after it a revert has no old state to go back to.
+	if err := confirmMove(st.DeviceDir()); err != nil {
+		out.say("state directory: " + err.Error())
 	}
-	out.say(fmt.Sprintf("update: %s polled successfully; %s -> %s is now the installed version", p.To, p.From, p.To))
 }
 
 // reportRevert tells the server about a revert that has already happened.

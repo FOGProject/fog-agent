@@ -427,6 +427,9 @@ func cmdEnroll(args []string) error {
 	if err := fs.Parse(args); err != nil {
 		return err
 	}
+	if err := settleDir(*f.dir, false, &sayer{}); err != nil {
+		return err
+	}
 	st, err := openState(f)
 	if err != nil {
 		return err
@@ -496,14 +499,21 @@ func cmdRun(args []string) error {
 	return startAgent(ctx, args)
 }
 
+// settleDir runs before anything in the state directory is opened, and says
+// what it did.
+func settleDir(dir string, reinstall bool, out *sayer) error {
+	notes, err := prepareDir(dir, reinstall)
+	for _, n := range notes {
+		out.say("state directory: " + n)
+	}
+	return err
+}
+
 // startAgent settles the state directory before anything in it is opened,
 // and then runs the agent.
 func startAgent(ctx context.Context, args []string) error {
 	dir, out := dirArg(args), &sayer{}
-	notes, err := prepareDir(dir, false)
-	for _, n := range notes {
-		out.say("state directory: " + n)
-	}
+	err := settleDir(dir, false, out)
 	if errors.Is(err, statedir.ErrMove) && revertFailedMove(dir, out) {
 		return errUpdated
 	}
@@ -2476,14 +2486,10 @@ func cmdSetup(args []string) (err error) {
 		}()
 	}
 	// Before anything in the state directory is opened. The log is beside it.
-	notes, err := prepareDir(*f.dir, *f.server != "")
-	if err != nil {
+	out := &sayer{}
+	if err := settleDir(*f.dir, *f.server != "", out); err != nil {
 		return err
 	}
-	for _, n := range notes {
-		fmt.Fprintln(logOut, "state directory: "+n)
-	}
-	out := &sayer{}
 	if _, err := prepareState(f, out); err != nil {
 		return err
 	}
