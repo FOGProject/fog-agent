@@ -1384,7 +1384,7 @@ func TestARefusedRebootDisarmsAndACanceledTaskIsCleanedUp(t *testing.T) {
 	if _, err := os.Stat(filepath.Dir(folder)); !os.IsNotExist(err) {
 		t.Errorf("an empty folder stays: %v", err)
 	}
-	if n := strings.Count(log.String(), "winpe: task 41 no longer waits for a local WinPE"); n != 1 {
+	if n := strings.Count(log.String(), "winpe: removing the staged WinPE of task 41"); n != 1 {
 		t.Errorf("the removal is in the log %d times, want 1:\n%s", n, log.String())
 	}
 	if strings.Contains(log.String(), "reboot: applied") || !strings.Contains(log.String(), "reboot: preparing") {

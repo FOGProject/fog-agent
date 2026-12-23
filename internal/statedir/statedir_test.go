@@ -195,6 +195,23 @@ func TestAnOldFolderThatSomebodyCouldChangeIsRefused(t *testing.T) {
 	}
 }
 
+// A power loss during the DISM mount leaves files of TrustedInstaller there.
+func TestALeftoverWinPEMountDoesNotStopTheStart(t *testing.T) {
+	m := newMachine(t)
+	m.oldState()
+	left := filepath.Join(m.Old, "winpe", "default", "mount", "ntdll.dll")
+	m.write(left, "dll")
+	m.says[left] = Info{Exists: true, Owner: "S-1-5-80-956008885-3418522649-1831038044-1853292631-2271478464"}
+	if err := m.CheckOld(); err != nil {
+		t.Error(err)
+	}
+	m.prepare(false)
+	m.has(m.Dir, configFile, "server A")
+	if exists(filepath.Join(m.Dir, "winpe")) {
+		t.Error("the staged WinPE was copied")
+	}
+}
+
 func TestWhatDoesNotMakeAFolderUnsafe(t *testing.T) {
 	for name, ace := range map[string]ACE{
 		"users may add files next to agent": {Mask: 0x116, SID: users},

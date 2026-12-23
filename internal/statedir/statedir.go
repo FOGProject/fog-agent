@@ -57,8 +57,11 @@ func rename(from, to string) error {
 	return err
 }
 
-// workDirs hold downloads. They are fetched again, not moved.
-var workDirs = []string{"snapins", "software-snapins", "winget-manifest"}
+// workDirs hold downloads. They are fetched again, not moved, and not checked
+// at the start: what uses a download checks it. A DISM mount that a power loss
+// left in winpe holds files of TrustedInstaller, and the agent has to start to
+// remove it.
+var workDirs = []string{"snapins", "software-snapins", "winget-manifest", "winpe"}
 
 // Info is what one file or folder says about itself, not about what a link
 // points to.

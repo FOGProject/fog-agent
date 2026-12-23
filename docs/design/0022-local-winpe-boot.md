@@ -233,6 +233,7 @@ objects then stay. They are not in the boot menu and nothing selects them.
 
 A deploy replaces the disk, so nothing is left to clean. A capture runs from
 RAM. The FOG script excludes `\Program Files\FOG\agent\winpe` from the image.
+An agent with another `--dir` stages there, and that folder is captured.
 
 ## 10. Compatibility
 
