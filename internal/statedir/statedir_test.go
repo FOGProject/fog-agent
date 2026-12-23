@@ -1,6 +1,7 @@
 package statedir
 
 import (
+	"encoding/json"
 	"errors"
 	"os"
 	"path/filepath"
@@ -238,6 +239,43 @@ func TestAnUnreadableOldFolderIsRefused(t *testing.T) {
 	m.has(m.Dir, configFile, "")
 }
 
+// The clock was ahead when the old version wrote its files. That does not
+// make them newer than the copy.
+func TestAClockThatWasWrong(t *testing.T) {
+	m := newMachine(t)
+	m.oldState()
+	ahead := time.Now().Add(5 * time.Hour)
+	if err := os.Chtimes(filepath.Join(m.Old, configFile), ahead, ahead); err != nil {
+		t.Fatal(err)
+	}
+	m.prepare(false)
+	m.write(filepath.Join(m.Dir, configFile), "changed since")
+	m.prepare(false)
+	m.has(m.Dir, configFile, "changed since")
+	// And one that is set back after the copy does not keep the old state.
+	m.age(-5 * time.Hour)
+	if err := m.Confirm(); err != nil || exists(m.Old) {
+		t.Fatalf("the old state stays until the clock catches up: %v", err)
+	}
+}
+
+// The next update can come while the old folder is still kept. Its rollback
+// needs nothing from there.
+func TestTheNextUpdateInTheMeantime(t *testing.T) {
+	m := newMachine(t)
+	m.oldState()
+	m.prepare(false)
+	if err := m.Confirm(); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.RemoveAll(m.Old); err != nil {
+		t.Fatal(err)
+	}
+	if got := m.unconfirmed(); got != "" {
+		t.Fatalf("unconfirmed = %q: that update cannot be rolled back", got)
+	}
+}
+
 func TestNothingToMove(t *testing.T) {
 	m := newMachine(t)
 	m.prepare(false)
@@ -285,10 +323,16 @@ func TestTheOldVersionRanAgain(t *testing.T) {
 // age makes the copy look d older.
 func (m *machine) age(d time.Duration) {
 	m.t.Helper()
-	at := time.Now().Add(-d)
-	if err := os.Chtimes(filepath.Join(m.Dir, movedFile), at, at); err != nil {
+	was, err := m.loadMoved()
+	if err != nil || was == nil {
+		m.t.Fatal(was, err)
+	}
+	was.At = time.Now().Add(-d)
+	b, err := json.Marshal(was)
+	if err != nil {
 		m.t.Fatal(err)
 	}
+	m.write(filepath.Join(m.Dir, movedFile), string(b))
 }
 
 func TestConfirmDeletesTheOldState(t *testing.T) {
@@ -308,9 +352,13 @@ func TestConfirmDeletesTheOldState(t *testing.T) {
 		t.Fatal(err)
 	}
 	m.has(m.Old, configFile, "server A")
-	if m.unconfirmed() != m.Old {
-		t.Fatal("an install that fails now finds no old state")
+	if m.unconfirmed() != "" {
+		t.Fatal("a rollback of the next update goes to the old folder")
 	}
+	m.write(filepath.Join(m.Dir, configFile), "changed since")
+	m.prepare(false)
+	m.has(m.Dir, configFile, "changed since")
+	m.write(filepath.Join(m.Dir, configFile), "server A")
 	if exists(filepath.Join(m.Old, "update-probation.json")) {
 		t.Error("the old version would revert an update that worked")
 	}

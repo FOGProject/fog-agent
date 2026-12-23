@@ -10,6 +10,7 @@
 package statedir
 
 import (
+	"encoding/json"
 	"errors"
 	"fmt"
 	"os"
@@ -22,9 +23,9 @@ import (
 
 const (
 	configFile = "config.json"
-	// movedFile marks a state that was copied from the old folder and has
-	// not reached the server yet. Until then the old folder stays as it
-	// was, for a rollback to the version that uses it.
+	// movedFile marks a state that was copied from the old folder while
+	// that folder is still there, for a rollback to the version that uses
+	// it. It holds a moved.
 	movedFile = "moved-from-programdata"
 	// keepOld is how long the old folder stays after the copy, also when
 	// the server answers at once. The MSI starts the service before it is
@@ -149,21 +150,84 @@ func (p Place) Prepare(reinstall bool) ([]string, error) {
 	return []string{fmt.Sprintf("the state moved from %s to %s", p.Old, p.Dir)}, nil
 }
 
+// moved is what movedFile says about the copy.
+type moved struct {
+	At time.Time `json:"at"`
+	// Answered: the server answered this version, so its own rollback no
+	// longer goes to the old folder. Only a failed MSI still does.
+	Answered bool `json:"answered"`
+	// Files are the old folder's files and their times at the copy.
+	Files map[string]time.Time `json:"files"`
+}
+
+// loadMoved is nil when there is no old folder to look after.
+func (p Place) loadMoved() (*moved, error) {
+	b, err := os.ReadFile(filepath.Join(p.Dir, movedFile))
+	if errors.Is(err, os.ErrNotExist) {
+		return nil, nil
+	}
+	if err != nil {
+		return nil, err
+	}
+	var m moved
+	if err := json.Unmarshal(b, &m); err != nil {
+		return nil, fmt.Errorf("%s in %s: %w", movedFile, p.Dir, err)
+	}
+	return &m, nil
+}
+
+// answered records the first answer of the server.
+func (p Place) answered(m *moved) error {
+	m.Answered = true
+	b, err := json.Marshal(m)
+	if err != nil {
+		return err
+	}
+	path := filepath.Join(p.Dir, movedFile)
+	if err := os.Remove(path + ".new"); err != nil && !errors.Is(err, os.ErrNotExist) {
+		return err
+	}
+	if err := writeSync(path+".new", b); err != nil {
+		return err
+	}
+	return rename(path+".new", path)
+}
+
+func fileTimes(dir string) (map[string]time.Time, error) {
+	entries, err := os.ReadDir(dir)
+	if err != nil {
+		return nil, err
+	}
+	times := map[string]time.Time{}
+	for _, e := range entries {
+		if fi, err := e.Info(); err != nil {
+			return nil, err
+		} else if fi.Mode().IsRegular() {
+			times[e.Name()] = fi.ModTime()
+		}
+	}
+	return times, nil
+}
+
 // oldIsNewer says whether the old version ran again after the copy: an
 // install that failed later was rolled back to it. Its state counts then.
+// It compares with the times of the copy and not with the clock, which may
+// have been wrong.
 func (p Place) oldIsNewer() bool {
-	marker, err := os.Stat(filepath.Join(p.Dir, movedFile))
+	m, err := p.loadMoved()
+	if err != nil || m == nil {
+		return false
+	}
+	times, err := fileTimes(p.Old)
 	if err != nil {
 		return false
 	}
-	entries, err := os.ReadDir(p.Old)
-	if err != nil {
-		return false
+	for name, at := range times {
+		if was, ok := m.Files[name]; !ok || !was.Equal(at) {
+			return true
+		}
 	}
-	return slices.ContainsFunc(entries, func(e os.DirEntry) bool {
-		fi, err := e.Info()
-		return err == nil && fi.Mode().IsRegular() && fi.ModTime().After(marker.ModTime())
-	})
+	return false
 }
 
 // trustOld reports why the old folder cannot be trusted: another account
@@ -249,10 +313,19 @@ func (p Place) move() error {
 	if err := p.Make(part); err != nil {
 		return err
 	}
+	// The times first: a file that changes during the copy is newer.
+	times, err := fileTimes(p.Old)
+	if err != nil {
+		return err
+	}
 	if err := copyTree(p.Old, part); err != nil {
 		return err
 	}
-	if err := writeSync(filepath.Join(part, movedFile), nil); err != nil {
+	b, err := json.Marshal(moved{At: time.Now(), Files: times})
+	if err != nil {
+		return err
+	}
+	if err := writeSync(filepath.Join(part, movedFile), b); err != nil {
 		return err
 	}
 	if err := os.RemoveAll(p.Dir); err != nil {
@@ -302,13 +375,19 @@ func writeSync(path string, b []byte) error {
 	return errors.Join(err, f.Sync(), f.Close())
 }
 
-// Unconfirmed is the old folder while a rollback may still need it, or "".
+// Unconfirmed is the old folder while a rollback of this version's own
+// update goes back to it, or "". The first answer of the server ends that.
 // That is also so when the move itself failed. It is an error when the state
 // was moved and the old folder is gone or no longer to be trusted: the
 // version that uses it must not come back.
 func (p Place) Unconfirmed() (string, error) {
+	m, err := p.loadMoved()
 	switch {
-	case exists(filepath.Join(p.Dir, movedFile)):
+	case err != nil:
+		return "", err
+	case m != nil && m.Answered:
+		return "", nil
+	case m != nil:
 		if err := p.trustOld(); err != nil {
 			return "", fmt.Errorf("the previous version has no state to go back to: %w", err)
 		}
@@ -344,11 +423,8 @@ func (p Place) CheckOld() error {
 // folder holds a copy of the key and nothing needs it any more. A poll less
 // than keepOld after the copy leaves the folder for a later one.
 func (p Place) Confirm() error {
-	marker, err := os.Stat(filepath.Join(p.Dir, movedFile))
-	if errors.Is(err, os.ErrNotExist) {
-		return nil
-	}
-	if err != nil {
+	m, err := p.loadMoved()
+	if err != nil || m == nil {
 		return err
 	}
 	if exists(p.Old) {
@@ -360,7 +436,13 @@ func (p Place) Confirm() error {
 		if err := update.ClearProbation(p.Old); err != nil && !errors.Is(err, os.ErrNotExist) {
 			return p.notDeleted(err)
 		}
-		if time.Since(marker.ModTime()) < keepOld {
+		if !m.Answered {
+			if err := p.answered(m); err != nil {
+				return fmt.Errorf("writing %s in %s: %w; check the free space and the permissions of the folder", movedFile, p.Dir, err)
+			}
+		}
+		// A time in the future is a clock that was set back.
+		if age := time.Since(m.At); age >= 0 && age < keepOld {
 			return nil
 		}
 		if err := osRemoveAll(p.Old); err != nil {

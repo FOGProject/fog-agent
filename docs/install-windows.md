@@ -133,6 +133,9 @@ ends. To wait for it and read its exit code, run it through `Start-Process`:
   installed, as a related product: two agents on one host consume the same
   server rows, and the legacy power module was seen taking an on-demand
   shutdown before the agent could
+  - an install that then fails puts the legacy client back, but not the
+    certificates and scheduled tasks that its own uninstall deleted. Install
+    the agent again, or repair the legacy client
 - puts `fog-agent.exe` in `%ProgramFiles%\FOG`
 - runs `fog-agent setup` as SYSTEM, which settles the server URL and what
   to trust in `%ProgramFiles%\FOG\agent`, which only SYSTEM and
