@@ -282,6 +282,15 @@ func TestTheOldVersionRanAgain(t *testing.T) {
 	m.has(m.Dir, configFile, "server B")
 }
 
+// age makes the copy look d older.
+func (m *machine) age(d time.Duration) {
+	m.t.Helper()
+	at := time.Now().Add(-d)
+	if err := os.Chtimes(filepath.Join(m.Dir, movedFile), at, at); err != nil {
+		m.t.Fatal(err)
+	}
+}
+
 func TestConfirmDeletesTheOldState(t *testing.T) {
 	m := newMachine(t)
 	m.oldState()
@@ -294,6 +303,19 @@ func TestConfirmDeletesTheOldState(t *testing.T) {
 	if m.unconfirmed() != m.Old {
 		t.Fatal("the move counts as confirmed at once")
 	}
+	// The first poll can come before the MSI is done.
+	if err := m.Confirm(); err != nil {
+		t.Fatal(err)
+	}
+	m.has(m.Old, configFile, "server A")
+	if m.unconfirmed() != m.Old {
+		t.Fatal("an install that fails now finds no old state")
+	}
+	if exists(filepath.Join(m.Old, "update-probation.json")) {
+		t.Error("the old version would revert an update that worked")
+	}
+	m.write(filepath.Join(m.Old, "update-probation.json"), "{}")
+	m.age(keepOld)
 	r := osRemoveAll
 	t.Cleanup(func() { osRemoveAll = r })
 	osRemoveAll = func(p string) error {

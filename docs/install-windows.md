@@ -236,9 +236,9 @@ make that one first and stay its owner. Only an administrator can create
 folders under Program Files.
 
 The first start of a newer version, or its install, copies the state. The host
-keeps its identity. The old directory is deleted after the first poll that the
-server answers. Before that, a rollback to the older version still finds its
-state. The old log stays where it is.
+keeps its identity. The old directory is deleted at the first poll that the
+server answers 15 minutes or more after the copy. Before that, a rollback to
+the older version still finds its state. The old log stays where it is.
 
 The agent does not use an old directory that a user could have changed. That is
 one where an account other than SYSTEM or Administrators owns the directory,
@@ -246,7 +246,10 @@ one where an account other than SYSTEM or Administrators owns the directory,
 link counts too. That users may add other files to `%ProgramData%\FOG` does not
 matter. The service then does not start. Its log and the Application event log
 say which path is the cause. An install without `SERVER` fails for the same
-reason. Install the agent again with `SERVER`. It starts empty, and the
+reason, and the older version stays. An update that the agent installed itself
+stays in place and does not go back: the older version would trust that
+directory. The server saw the update as applied, and then hears nothing from
+the host. Install the agent again with `SERVER`. It starts empty, and the
 host enrolls again. Delete the old directory by hand.
 
 An administrator's own account can own a file there, for example after

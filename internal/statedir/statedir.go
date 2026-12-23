@@ -26,6 +26,11 @@ const (
 	// not reached the server yet. Until then the old folder stays as it
 	// was, for a rollback to the version that uses it.
 	movedFile = "moved-from-programdata"
+	// keepOld is how long the old folder stays after the copy, also when
+	// the server answers at once. The MSI starts the service before it is
+	// done: an install that fails after the first poll puts the old version
+	// back, and that one needs its state.
+	keepOld = 15 * time.Minute
 )
 
 // ErrMove is a move that failed for a reason that has nothing to do with
@@ -139,7 +144,7 @@ func (p Place) Prepare(reinstall bool) ([]string, error) {
 		return nil, p.makeDir()
 	}
 	if err := p.move(); err != nil {
-		return nil, fmt.Errorf("%w from %s to %s: %w; check the free space and the permissions of %s", ErrMove, p.Old, p.Dir, err, filepath.Dir(p.Dir))
+		return nil, fmt.Errorf("%w from %s to %s: %w; check the free space, the permissions of %s and which program holds a file open", ErrMove, p.Old, p.Dir, err, filepath.Dir(p.Dir))
 	}
 	return []string{fmt.Sprintf("the state moved from %s to %s", p.Old, p.Dir)}, nil
 }
@@ -336,11 +341,15 @@ func (p Place) CheckOld() error {
 }
 
 // Confirm ends the move after this version reached the server: the old
-// folder holds a copy of the key and nothing needs it any more.
+// folder holds a copy of the key and nothing needs it any more. A poll less
+// than keepOld after the copy leaves the folder for a later one.
 func (p Place) Confirm() error {
-	marker := filepath.Join(p.Dir, movedFile)
-	if !exists(marker) {
+	marker, err := os.Stat(filepath.Join(p.Dir, movedFile))
+	if errors.Is(err, os.ErrNotExist) {
 		return nil
+	}
+	if err != nil {
+		return err
 	}
 	if exists(p.Old) {
 		if err := p.trustOld(); err != nil {
@@ -350,6 +359,9 @@ func (p Place) Confirm() error {
 		// is half deleted.
 		if err := update.ClearProbation(p.Old); err != nil && !errors.Is(err, os.ErrNotExist) {
 			return p.notDeleted(err)
+		}
+		if time.Since(marker.ModTime()) < keepOld {
+			return nil
 		}
 		if err := osRemoveAll(p.Old); err != nil {
 			return p.notDeleted(err)
