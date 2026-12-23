@@ -15,6 +15,7 @@ import (
 	"os"
 	"path/filepath"
 	"slices"
+	"time"
 )
 
 const (
@@ -23,7 +24,30 @@ const (
 	// not reached the server yet. Until then the old folder stays as it
 	// was, for a rollback to the version that uses it.
 	movedFile = "moved-from-programdata"
+	// armedFile is package update's record of an update on probation.
+	armedFile = "update-probation.json"
 )
+
+// ErrMove is a move that failed for a reason that has nothing to do with
+// trust: a full disk, or a scanner that holds a file.
+var ErrMove = errors.New("the state could not be moved")
+
+// Variables so a test can fail a rename without waiting.
+var (
+	osRename = os.Rename
+	pause    = time.Second
+)
+
+// rename tries for a few seconds: on Windows a scanner that has a file open
+// makes the rename of its folder fail.
+func rename(from, to string) error {
+	err := osRename(from, to)
+	for try := 1; err != nil && try < 5; try++ {
+		time.Sleep(pause)
+		err = osRename(from, to)
+	}
+	return err
+}
 
 // workDirs hold downloads. They are fetched again, not moved.
 var workDirs = []string{"snapins", "software-snapins", "winget-manifest", "winpe"}
@@ -112,7 +136,7 @@ func (p Place) Prepare(reinstall bool) ([]string, error) {
 		return nil, p.Make(p.Dir)
 	}
 	if err := p.move(); err != nil {
-		return nil, fmt.Errorf("moving the state from %s to %s: %w; check the free space and the permissions of %s", p.Old, p.Dir, err, filepath.Dir(p.Dir))
+		return nil, fmt.Errorf("%w from %s to %s: %w; check the free space and the permissions of %s", ErrMove, p.Old, p.Dir, err, filepath.Dir(p.Dir))
 	}
 	return []string{fmt.Sprintf("the state moved from %s to %s", p.Old, p.Dir)}, nil
 }
@@ -226,7 +250,7 @@ func (p Place) move() error {
 	if err := os.RemoveAll(p.Dir); err != nil {
 		return err
 	}
-	return os.Rename(part, p.Dir)
+	return rename(part, p.Dir)
 }
 
 func copyTree(from, to string) error {
@@ -271,11 +295,27 @@ func writeSync(path string, b []byte) error {
 }
 
 // Unconfirmed is the old folder while a rollback may still need it, or "".
+// That is also so when the move itself failed.
 func (p Place) Unconfirmed() string {
-	if exists(filepath.Join(p.Dir, movedFile)) && exists(p.Old) {
+	if !exists(p.Old) {
+		return ""
+	}
+	if exists(filepath.Join(p.Dir, movedFile)) {
+		return p.Old
+	}
+	if !exists(filepath.Join(p.Dir, configFile)) && p.Installed() && p.trustOld() == nil {
 		return p.Old
 	}
 	return ""
+}
+
+// CheckOld is for a service that was registered with --dir and the old
+// folder: it stays there, under the same check.
+func (p Place) CheckOld() error {
+	if err := p.trustOld(); err != nil {
+		return fmt.Errorf("%w. A user could have changed the server this agent obeys, so it does not start. Install the agent again without --dir and with the SERVER option", err)
+	}
+	return nil
 }
 
 // Confirm ends the move after this version reached the server: the old
@@ -288,6 +328,11 @@ func (p Place) Confirm() error {
 	if exists(p.Old) {
 		if err := p.trustOld(); err != nil {
 			return errors.Join(fmt.Errorf("%w; it was left in place", err), os.Remove(marker))
+		}
+		// The record first. Without it no revert goes back to a folder that
+		// is half deleted.
+		if err := os.Remove(filepath.Join(p.Old, armedFile)); err != nil && !errors.Is(err, os.ErrNotExist) {
+			return fmt.Errorf("deleting the old state: %w", err)
 		}
 		if err := os.RemoveAll(p.Old); err != nil {
 			return fmt.Errorf("deleting the old state: %w", err)
@@ -305,11 +350,16 @@ func (p Place) Undo(revert func() error) error {
 	if err := os.RemoveAll(aside); err != nil {
 		return err
 	}
-	if err := os.Rename(p.Dir, aside); err != nil {
+	if !exists(p.Dir) {
+		return revert()
+	}
+	if err := rename(p.Dir, aside); err != nil {
 		return err
 	}
 	if err := revert(); err != nil {
-		return errors.Join(err, os.Rename(aside, p.Dir))
+		// Another part of this process may have made an empty one.
+		_ = os.Remove(p.Dir)
+		return errors.Join(err, rename(aside, p.Dir))
 	}
 	_ = os.RemoveAll(aside)
 	return nil

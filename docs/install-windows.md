@@ -241,18 +241,25 @@ server answers. Before that, a rollback to the older version still finds its
 state. The old log stays where it is.
 
 The agent does not use an old directory that a user could have changed. That is
-one where an account other than SYSTEM or Administrators owns, or may change,
-the directory, `%ProgramData%\FOG` above it, or a file in it. A link counts too.
-The service then does not start, and the Application event log says which path
-is the cause. Install the agent again with `SERVER`. It starts empty, and the
+one where an account other than SYSTEM or Administrators owns the directory,
+`%ProgramData%\FOG` above it, or a file in it, or may replace or change them. A
+link counts too. That users may add other files to `%ProgramData%\FOG` does not
+matter. The service then does not start. Its log and the Application event log
+say which path is the cause. An install without `SERVER` fails for the same
+reason. Install the agent again with `SERVER`. It starts empty, and the
 host enrolls again. Delete the old directory by hand.
+
+The server cannot set a Windows host back to a version before v0.1.52. An older
+version finds no state. Only the automatic rollback of the update that moved the
+state can do that.
 
 Snapins run from `C:\Windows\FOGAgentCache`, which only SYSTEM and
 Administrators can open. Its path has no space, so a snapin that uses
 `[FOG_SNAPIN_PATH]` without quotes works as before.
 
 With `--dir`, choose a directory that only administrators can change, and whose
-parent directories only administrators can change. The agent does not check it.
+parent directories only administrators can change. The agent does not check it,
+unless it is the old one in ProgramData.
 
 ## The log
 

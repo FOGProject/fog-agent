@@ -54,10 +54,14 @@ func ours(dir string) bool {
 }
 
 func Prepare(dir string, reinstall bool) ([]string, error) {
+	p := place()
+	if strings.EqualFold(filepath.Clean(dir), p.Old) {
+		return nil, p.CheckOld()
+	}
 	if !ours(dir) {
 		return nil, nil
 	}
-	return place().Prepare(reinstall)
+	return p.Prepare(reinstall)
 }
 
 func Unconfirmed(dir string) string {
@@ -102,11 +106,22 @@ func RunDir(dir string) (string, error) {
 
 func installed() bool {
 	k, err := registry.OpenKey(registry.LOCAL_MACHINE, eventSource, registry.QUERY_VALUE)
+	if err == nil {
+		k.Close()
+		return true
+	}
+	// "service uninstall" removes the source and leaves the binary. In an
+	// install by the MSI that binary is this one, and proves nothing.
+	exe, err := os.Stat(filepath.Join(filepath.Dir(Default()), "fog-agent.exe"))
 	if err != nil {
 		return false
 	}
-	k.Close()
-	return true
+	self, err := os.Executable()
+	if err != nil {
+		return false
+	}
+	me, err := os.Stat(self)
+	return err == nil && !os.SameFile(exe, me)
 }
 
 // Make creates the folder, or leaves one that is there. A --dir that

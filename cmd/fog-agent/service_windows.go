@@ -141,20 +141,12 @@ func isService() bool {
 // so the log file stands in before anything is said.
 func runService() error {
 	dir := dirArg(os.Args[2:])
-	// Before anything in the folder is opened, the log included.
-	notes, err := prepareDir(dir, false)
-	if err != nil {
-		return cannotStart("fog-agent did not start: ", err)
-	}
 	lf, err := openLog(dir)
 	if err != nil {
 		return cannotStart("fog-agent cannot open its log: ", err)
 	}
 	defer lf.Close()
 	logOut = lf
-	for _, n := range notes {
-		fmt.Fprintln(logOut, time.Now().Format(time.RFC3339), "state directory:", n)
-	}
 	h := &handler{args: os.Args[2:]}
 	if el, err := eventlog.Open(serviceName); err == nil {
 		h.events = el
@@ -186,7 +178,7 @@ func (h *handler) Execute(_ []string, r <-chan svc.ChangeRequest, s chan<- svc.S
 	ctx, cancel := context.WithCancel(context.Background())
 	defer cancel()
 	done := make(chan error, 1)
-	go func() { done <- runAgent(ctx, h.args) }()
+	go func() { done <- startAgent(ctx, h.args) }()
 	s <- svc.Status{State: svc.Running, Accepts: svc.AcceptStop | svc.AcceptShutdown}
 	h.note("started")
 	if fixed, err := ensureRecoveryActions(); err != nil {

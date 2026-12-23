@@ -32,7 +32,9 @@ func dirArg(args []string) string {
 	dir := enroll.DefaultDir
 	for i, a := range args {
 		// One dash or two, and the last one counts, as package flag reads it.
-		a = strings.Replace(a, "--", "-", 1)
+		if strings.HasPrefix(a, "--") {
+			a = a[1:]
+		}
 		if a == "-dir" && i+1 < len(args) {
 			dir = args[i+1]
 		} else if v, ok := strings.CutPrefix(a, "-dir="); ok {

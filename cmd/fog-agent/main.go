@@ -43,6 +43,7 @@ import (
 	"github.com/FOGProject/fog-agent/internal/provider/update"
 	"github.com/FOGProject/fog-agent/internal/provider/wake"
 	"github.com/FOGProject/fog-agent/internal/reboot"
+	"github.com/FOGProject/fog-agent/internal/statedir"
 )
 
 // Version is stamped by the release build (-ldflags "-X main.Version=...").
@@ -492,13 +493,22 @@ func cmdEnroll(args []string) error {
 func cmdRun(args []string) error {
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt)
 	defer stop()
-	dir := dirArg(args)
+	return startAgent(ctx, args)
+}
+
+// startAgent settles the state directory before anything in it is opened,
+// and then runs the agent.
+func startAgent(ctx context.Context, args []string) error {
+	dir, out := dirArg(args), &sayer{}
 	notes, err := prepareDir(dir, false)
+	for _, n := range notes {
+		out.say("state directory: " + n)
+	}
+	if errors.Is(err, statedir.ErrMove) && revertFailedMove(dir, out) {
+		return errUpdated
+	}
 	if err != nil {
 		return err
-	}
-	for _, n := range notes {
-		fmt.Fprintln(logOut, "state directory: "+n)
 	}
 	return runAgent(ctx, args)
 }
@@ -2444,23 +2454,31 @@ func stdinIsConsole() bool {
 // registers and starts: the MSI on Windows, a package's unit elsewhere. It
 // is the install-time half of `service install` without the service
 // control manager half.
-func cmdSetup(args []string) error {
+func cmdSetup(args []string) (err error) {
 	fs := flag.NewFlagSet("setup", flag.ContinueOnError)
 	f := addCommonFlags(fs)
 	if err := fs.Parse(args); err != nil {
 		return err
 	}
-	// Before the log is opened: that is in the same folder.
-	notes, err := prepareDir(*f.dir, *f.server != "")
-	if err != nil {
-		return err
-	}
 	// Under msiexec there is no console, so what setup says goes to the
 	// service log as well, where the person reading an install failure
 	// will look.
-	if lf, err := setupLog(*f.dir); err == nil && lf != nil {
-		defer lf.Close()
-		logOut = io.MultiWriter(logOut, lf)
+	if lf, lerr := openSetupLog(*f.dir); lerr == nil && lf != nil {
+		console := logOut
+		logOut = io.MultiWriter(console, lf)
+		defer func() {
+			logOut = console
+			if err != nil {
+				// The caller prints it to the console only.
+				fmt.Fprintln(lf, time.Now().Format(time.RFC3339), "setup failed:", err)
+			}
+			lf.Close()
+		}()
+	}
+	// Before anything in the state directory is opened. The log is beside it.
+	notes, err := prepareDir(*f.dir, *f.server != "")
+	if err != nil {
+		return err
 	}
 	for _, n := range notes {
 		fmt.Fprintln(logOut, "state directory: "+n)

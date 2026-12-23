@@ -237,6 +237,7 @@ func TestNothingToMove(t *testing.T) {
 func TestACopyCutShortIsNotUsed(t *testing.T) {
 	m := newMachine(t)
 	m.oldState()
+	m.says[filepath.Join(m.Old, "snapins")] = Info{Exists: true, Dir: true, Owner: user} // not looked at
 	m.write(filepath.Join(m.Dir+".new", configFile), "half")
 	m.write(filepath.Join(m.Dir+".new", "left over"), "half")
 	m.prepare(false)
@@ -269,6 +270,7 @@ func TestConfirmDeletesTheOldState(t *testing.T) {
 	m := newMachine(t)
 	m.oldState()
 	m.write(filepath.Join(filepath.Dir(m.Old), "fog-agent.log"), "log")
+	m.write(filepath.Join(m.Old, armedFile), "{}")
 	if err := m.Confirm(); err != nil || !exists(m.Old) {
 		t.Fatalf("Confirm with nothing moved: %v", err)
 	}
@@ -324,4 +326,83 @@ func TestUndo(t *testing.T) {
 	}
 	m.prepare(false)
 	m.has(m.Dir, configFile, "server A")
+}
+
+func TestARenameThatFailsForAWhile(t *testing.T) {
+	r, p := osRename, pause
+	t.Cleanup(func() { osRename, pause = r, p })
+	pause = 0
+	m := newMachine(t)
+	m.oldState()
+	tries := 0
+	osRename = func(from, to string) error {
+		tries++
+		if !exists(filepath.Join(from, movedFile)) {
+			t.Error("the copy has no marker before it is in place")
+		}
+		if tries < 3 {
+			return errors.New("in use")
+		}
+		return r(from, to)
+	}
+	m.prepare(false)
+	m.has(m.Dir, configFile, "server A")
+
+	m = newMachine(t)
+	m.oldState()
+	osRename = func(string, string) error { return errors.New("in use") }
+	if _, err := m.Prepare(false); !errors.Is(err, ErrMove) {
+		t.Fatalf("err = %v, want ErrMove", err)
+	}
+	if m.Unconfirmed() != m.Old {
+		t.Fatal("a rollback does not find the old state after a failed move")
+	}
+	m.says[m.Old] = Info{Exists: true, Dir: true, Owner: user}
+	if m.Unconfirmed() != "" {
+		t.Fatal("a rollback works in a folder that a user owns")
+	}
+	delete(m.says, m.Old)
+	m.installed = false
+	if m.Unconfirmed() != "" {
+		t.Fatal("a rollback works in a folder that no agent made")
+	}
+}
+
+func TestARefusalIsNotAFailedMove(t *testing.T) {
+	m := newMachine(t)
+	m.oldState()
+	m.says[m.Old] = Info{Exists: true, Dir: true, Owner: user}
+	if _, err := m.Prepare(false); err == nil || errors.Is(err, ErrMove) {
+		t.Fatalf("err = %v", err)
+	}
+	if err := m.CheckOld(); err == nil || !strings.Contains(err.Error(), "--dir") {
+		t.Fatalf("err = %v", err)
+	}
+	delete(m.says, m.Old)
+	if err := m.CheckOld(); err != nil {
+		t.Fatal(err)
+	}
+}
+
+func TestUndoWithNothingInPlace(t *testing.T) {
+	m := newMachine(t)
+	ran := false
+	if err := m.Undo(func() error { ran = true; return nil }); err != nil || !ran {
+		t.Fatalf("ran=%v err=%v", ran, err)
+	}
+	m.write(filepath.Join(m.Dir, configFile), "state")
+	m.write(filepath.Join(m.Dir+".reverted", "left"), "older")
+	ran = false
+	if err := m.Undo(func() error {
+		ran = true
+		// The profile monitor loads the state in between.
+		if err := os.MkdirAll(m.Dir, 0o700); err != nil {
+			t.Fatal(err)
+		}
+		return errors.New("no")
+	}); err == nil || !ran {
+		t.Fatalf("ran=%v err=%v", ran, err)
+	}
+	m.has(m.Dir, configFile, "state")
+	m.has(m.Dir, "left", "")
 }

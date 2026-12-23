@@ -52,6 +52,23 @@ const firstSelfUpdatingVersion = "0.1.2"
 // ignores profiles, so profile mode never downgrades below it.
 const firstProfileVersion = "0.1.51"
 
+// firstMovedVersion is the first release that keeps its state under Program
+// Files on Windows (package statedir). An older one looks in ProgramData,
+// finds nothing, and obeys whoever puts a state there. So a Windows host
+// never goes back below it, apart from the rollback of the update that moved
+// the state, which still has the old folder.
+const firstMovedVersion = "0.1.52"
+
+func downgradeFloor(goos string, profiles bool) string {
+	switch {
+	case goos == "windows":
+		return firstMovedVersion
+	case profiles:
+		return firstProfileVersion
+	}
+	return firstSelfUpdatingVersion
+}
+
 // probationWindow is how long a new binary has to complete one successful
 // authenticated poll. Three poll intervals at the five-minute default:
 // long enough that one missed poll is not a revert, short enough that a
@@ -70,15 +87,12 @@ func updateConfig(st *enroll.State) update.Config {
 		exe = ""
 	}
 	roots, n := release.Roots()
-	minVersion := firstSelfUpdatingVersion
-	if _, enabled, err := st.Profiles(); st.ProfileBound() || enabled || err != nil {
-		// An older binary can ignore the profile marker and send the
-		// legacy credential to an unexpected peer. Any release from
-		// firstProfileVersion on honors it, so a downgrade between those
-		// is allowed. Automatic rollback still restores the binary that
-		// armed this update.
-		minVersion = firstProfileVersion
-	}
+	// An older binary can ignore the profile marker and send the legacy
+	// credential to an unexpected peer. Any release from firstProfileVersion
+	// on honors it, so a downgrade between those is allowed. Automatic
+	// rollback still restores the binary that armed this update.
+	_, enabled, err := st.Profiles()
+	minVersion := downgradeFloor(runtime.GOOS, st.ProfileBound() || enabled || err != nil)
 	return update.Config{
 		Current:            Version,
 		GOOS:               runtime.GOOS,
@@ -171,10 +185,30 @@ func revertUpdate(st *enroll.State, reason string) (p *update.Probation, err err
 	return p, err
 }
 
+// revertFailedMove is the probation check of an update that cannot move the
+// state here, and so never gets to checkProbation.
+func revertFailedMove(dir string, out *sayer) bool {
+	old := unconfirmedState(dir)
+	if old == "" {
+		return false
+	}
+	p, err := update.LoadProbation(old)
+	if err != nil || p == nil || !p.Due(time.Now()) {
+		return false
+	}
+	if _, err := revertUpdate(&enroll.State{Dir: dir}, "the state could not be moved"); err != nil {
+		out.say("update: REVERT FAILED: " + err.Error())
+		return false
+	}
+	out.say("update: reverted to " + p.From)
+	return true
+}
+
 // Package statedir's own, as variables so a test can stand in for Windows.
 var (
 	prepareDir       = statedir.Prepare
 	runDir           = statedir.RunDir
+	openSetupLog     = setupLog
 	unconfirmedState = statedir.Unconfirmed
 	undoMove         = statedir.Undo
 	confirmMove      = statedir.Confirm
@@ -210,11 +244,21 @@ func checkProbationWithRevert(st *enroll.State, out *sayer, revert func(string) 
 // test: not that the binary starts, which the service manager already
 // checks, but that it can still talk to the server that manages it.
 func passedProbation(st *enroll.State, out *sayer) {
-	if err := confirmMove(st.DeviceDir()); err != nil {
-		out.say("state directory: " + err.Error())
-	}
 	p, err := update.LoadProbation(st.DeviceDir())
-	if err != nil || p == nil {
+	if err != nil {
+		return
+	}
+	// Last, and only with no probation left: after it a revert has no old
+	// state to go back to.
+	defer func() {
+		if left, err := update.LoadProbation(st.DeviceDir()); err != nil || left != nil {
+			return
+		}
+		if err := confirmMove(st.DeviceDir()); err != nil {
+			out.say("state directory: " + err.Error())
+		}
+	}()
+	if p == nil {
 		return
 	}
 	// Probation is device-wide: a successful authenticated poll from any

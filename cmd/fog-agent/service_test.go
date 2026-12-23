@@ -20,6 +20,7 @@ func TestDirArg(t *testing.T) {
 		{[]string{"run", `--dir=D:\fog`}, `D:\fog`},
 		{[]string{"run", "--dir"}, enroll.DefaultDir},
 		{[]string{"run", `-dir=D:\fog`}, `D:\fog`},
+		{[]string{"run", `-dir=D:\fog--state`}, `D:\fog--state`},
 		{[]string{"run", "--dir", `C:\one`, "--dir", `D:\fog`}, `D:\fog`},
 	}
 	for _, c := range cases {
