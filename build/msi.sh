@@ -96,6 +96,22 @@ out="dist/fog-agent-${msiver}-x64.msi"
 wixllog="$(mktemp)"
 wixl -a x64 --ext ui -D "Version=${msiver}" -D "Exe=${exe}" -o "$out" build/msi/fog-agent.wxs 2>&1 | tee "$wixllog"
 
+# wixl 0.106 does not transfer Secure="yes" into SecureCustomProperties
+# for this user-defined property. Keep the existing entries and explicitly
+# transfer the list from the client to the elevated execute sequence.
+propertyidt="$(mktemp)"
+msiinfo export "$out" Property |
+    awk 'BEGIN{FS=OFS="\t"}
+         {sub(/\r$/, "")}
+         $1=="SecureCustomProperties" {
+             found=1
+             if ((";" $2 ";") !~ /;PROFILESPKIS;/) $2=($2=="" ? "" : $2 ";") "PROFILESPKIS"
+         }
+         {print}
+         END{if (!found) print "SecureCustomProperties", "PROFILESPKIS"}' >"$propertyidt"
+msibuild "$out" -i "$propertyidt"
+rm -f "$propertyidt"
+
 idt="$(mktemp)"
 msiinfo export "$out" Upgrade >"$idt"
 # The legacy row: detect versions 0.0.0..99.0.0 inclusive-min (256), no
