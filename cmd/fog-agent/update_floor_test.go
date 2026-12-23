@@ -2,6 +2,7 @@ package main
 
 import (
 	"context"
+	"runtime"
 	"strings"
 	"testing"
 	"time"
@@ -15,14 +16,35 @@ func TestProfileUpdateDoesNotInstallABinaryThatCanIgnoreProfiles(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if got := updateConfig(st).MinDowngrade; got != firstSelfUpdatingVersion {
+	if got := updateConfig(st).MinDowngrade; got != downgradeFloor(runtime.GOOS, false) {
 		t.Fatalf("single-server update floor changed: %q", got)
 	}
 	if err := st.EnableProfiles(context.Background(), ""); err != nil {
 		t.Fatal(err)
 	}
-	if got := updateConfig(st).MinDowngrade; got != firstProfileVersion {
-		t.Fatalf("profile update floor = %q, want first profile release %q", got, firstProfileVersion)
+	if got := updateConfig(st).MinDowngrade; got != downgradeFloor(runtime.GOOS, true) {
+		t.Fatalf("profile update floor = %q, want %q", got, downgradeFloor(runtime.GOOS, true))
+	}
+}
+
+// A Windows release from before the state moved finds no state, and obeys
+// whoever puts one in ProgramData.
+func TestTheDowngradeFloor(t *testing.T) {
+	for _, c := range []struct {
+		goos     string
+		profiles bool
+		want     string
+	}{
+		{"windows", false, firstMovedVersion}, {"windows", true, firstMovedVersion},
+		{"linux", false, firstSelfUpdatingVersion}, {"linux", true, firstProfileVersion},
+		{"darwin", false, firstSelfUpdatingVersion},
+	} {
+		if got := downgradeFloor(c.goos, c.profiles); got != c.want {
+			t.Errorf("%s, profiles %v: %s, want %s", c.goos, c.profiles, got, c.want)
+		}
+	}
+	if update.Compare(firstMovedVersion, firstProfileVersion) <= 0 {
+		t.Error("the Windows floor is below the profile floor")
 	}
 }
 
@@ -66,5 +88,17 @@ func TestTheFloorDoesNotExcludeTheFirstSelfUpdatingRelease(t *testing.T) {
 	if !strings.Contains(res.Detail, update.DetailNoSigningRoot) {
 		t.Fatalf("expected to get past the floor and stop at the signing-root "+
 			"check; got %q", res.Detail)
+	}
+}
+
+// A build between two releases, or one with no version, counts as older than
+// the last release. The floor holds for it too.
+func TestTheFloorHoldsForABuildThatIsNotARelease(t *testing.T) {
+	for _, current := range []string{"dev", "0.1.51-3-gabc", "0.1.52", "0.1.52-lab1"} {
+		res, _ := update.Run(context.Background(), update.Desired{Version: "0.1.51"},
+			update.Config{Current: current, MinDowngrade: firstMovedVersion, Now: time.Now})
+		if !strings.Contains(res.Detail, update.DetailBelowFloor) {
+			t.Errorf("%s may become 0.1.51: %s", current, res.Detail)
+		}
 	}
 }

@@ -117,7 +117,7 @@ The state directory is `/var/lib/fog-agent` on Linux and
 
 ## Logs
 
-On Windows, the service writes `C:\ProgramData\FOG\fog-agent.log`. Attach that
+On Windows, the service writes `C:\Program Files\FOG\fog-agent.log`. Attach that
 file when you ask for help on the [FOG forums](https://forums.fogproject.org).
 The log holds no key, certificate, or token. On Linux and macOS, the service
 unit captures the log.

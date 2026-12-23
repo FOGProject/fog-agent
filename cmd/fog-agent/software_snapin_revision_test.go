@@ -92,6 +92,11 @@ func TestRunSoftwareRecordsSnapinRevisions(t *testing.T) {
 			logOut = &log
 			t.Cleanup(func() { logOut = oldOut })
 
+			// Not the state folder: its path has a space on Windows.
+			run, oldRun := filepath.Join(dir, "run"), runDir
+			runDir = func(string) (string, error) { return run, nil }
+			t.Cleanup(func() { runDir = oldRun })
+
 			payload := func(id int, script string) *software.SnapinPayload {
 				return &software.SnapinPayload{ID: id, File: "acme-vpn.zip", Size: int64(len(pack)), SHA512: sum,
 					RunWith: "/bin/sh", RunWithArgs: "[FOG_SNAPIN_PATH]/" + script + " " + marker, Pack: true}
@@ -110,6 +115,9 @@ func TestRunSoftwareRecordsSnapinRevisions(t *testing.T) {
 			}
 			if len(reported) != 1 || reported[0] != tc.wantStatus {
 				t.Fatalf("reported %v, want [%s]\n%s", reported, tc.wantStatus, log.String())
+			}
+			if _, err := os.Stat(filepath.Join(run, "software-snapins")); err != nil {
+				t.Errorf("not run in the run folder: %v", err)
 			}
 			// The caller's save persists the map.
 			if err := st.SaveConfig(); err != nil {

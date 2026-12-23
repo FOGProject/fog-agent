@@ -143,13 +143,7 @@ func runService() error {
 	dir := dirArg(os.Args[2:])
 	lf, err := openLog(dir)
 	if err != nil {
-		// Nowhere else to say it: the event log is the only channel
-		// left, and it exists if install registered the source.
-		if el, e := eventlog.Open(serviceName); e == nil {
-			el.Error(1, "fog-agent cannot open its log: "+err.Error())
-			el.Close()
-		}
-		return err
+		return cannotStart("fog-agent cannot open its log: ", err)
 	}
 	defer lf.Close()
 	logOut = lf
@@ -159,6 +153,16 @@ func runService() error {
 		defer el.Close()
 	}
 	return svc.Run(serviceName, h)
+}
+
+// cannotStart says why in the event log, the only channel there is before
+// the log is open. It exists if install registered the source.
+func cannotStart(what string, err error) error {
+	if el, e := eventlog.Open(serviceName); e == nil {
+		el.Error(1, what+err.Error())
+		el.Close()
+	}
+	return err
 }
 
 // handler runs the agent loop and answers the SCM. Stop and shutdown
@@ -174,7 +178,7 @@ func (h *handler) Execute(_ []string, r <-chan svc.ChangeRequest, s chan<- svc.S
 	ctx, cancel := context.WithCancel(context.Background())
 	defer cancel()
 	done := make(chan error, 1)
-	go func() { done <- runAgent(ctx, h.args) }()
+	go func() { done <- startAgent(ctx, h.args) }()
 	s <- svc.Status{State: svc.Running, Accepts: svc.AcceptStop | svc.AcceptShutdown}
 	h.note("started")
 	if fixed, err := ensureRecoveryActions(); err != nil {
@@ -265,6 +269,9 @@ func serviceInstall(args []string) error {
 		s.Close()
 		return errors.New("the service is already installed; `service uninstall` first")
 	}
+	if err := settleDir(*f.dir, *f.server != "", &sayer{}); err != nil {
+		return err
+	}
 	// The state directory and the first enrollment attempt are the same
 	// work the MSI does through `setup`; only the service registration
 	// below is particular to a hand install.
@@ -322,11 +329,7 @@ func installBinary() (string, error) {
 	if src, err = filepath.EvalSymlinks(src); err != nil {
 		return "", err
 	}
-	pf := os.Getenv("ProgramFiles")
-	if pf == "" {
-		pf = `C:\Program Files`
-	}
-	dst := filepath.Join(pf, "FOG", "fog-agent.exe")
+	dst := filepath.Join(filepath.Dir(enroll.DefaultDir), "fog-agent.exe")
 	if strings.EqualFold(src, dst) {
 		return dst, nil
 	}
@@ -497,8 +500,8 @@ func serviceRunning() (bool, error) {
 }
 
 // restrictStateDir is the ACL cut for the state directory, done before
-// the key is ever written into it, since ProgramData lets every user read
-// what others create there.
+// the key is ever written into it. The default one is made that way; this
+// is for a --dir that somebody chose.
 func restrictStateDir(dir string) error { return restrictDir(dir) }
 
 // postSetup registers the event log source the service falls back to

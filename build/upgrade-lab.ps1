@@ -8,7 +8,7 @@
 #          so msiexec cannot elevate from there. This file is run by a
 #          scheduled task with /ru SYSTEM, which can.
 #   NEEDS: the MSI at C:\Windows\Temp\fog-agent.msi. Enrollment survives the
-#          upgrade: the certificate and state live in C:\ProgramData\FOG\agent,
+#          upgrade: the certificate and state live in C:\Program Files\FOG\agent,
 #          which the MSI does not touch.
 #   TRAP:  msiexec returns immediately unless it is waited on, and a
 #          scheduled task that ends before the install does looks like a

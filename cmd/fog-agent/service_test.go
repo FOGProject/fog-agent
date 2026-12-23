@@ -19,6 +19,9 @@ func TestDirArg(t *testing.T) {
 		{[]string{"run", "-dir", `D:\fog`}, `D:\fog`},
 		{[]string{"run", `--dir=D:\fog`}, `D:\fog`},
 		{[]string{"run", "--dir"}, enroll.DefaultDir},
+		{[]string{"run", `-dir=D:\fog`}, `D:\fog`},
+		{[]string{"run", `-dir=D:\fog--state`}, `D:\fog--state`},
+		{[]string{"run", "--dir", `C:\one`, "--dir", `D:\fog`}, `D:\fog`},
 	}
 	for _, c := range cases {
 		if got := dirArg(c.args); got != c.want {
@@ -57,8 +60,8 @@ func TestOpenLogRollsPastKeep(t *testing.T) {
 // The log sits beside the state directory, never inside it: the state
 // directory is locked down, the log must stay readable.
 func TestLogPathBesideStateDir(t *testing.T) {
-	got := logPath(filepath.Join("C:", "ProgramData", "FOG", "agent"))
-	want := filepath.Join("C:", "ProgramData", "FOG", logName)
+	got := logPath(filepath.Join("C:", "Program Files", "FOG", "agent"))
+	want := filepath.Join("C:", "Program Files", "FOG", logName)
 	if got != want {
 		t.Fatalf("got %q, want %q", got, want)
 	}

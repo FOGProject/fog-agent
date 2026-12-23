@@ -63,8 +63,8 @@ detected version by `sameVersion`. A difference runs the install snapin.
 - A `script` rule runs with a limit of 60 seconds. A timeout is an error. A
   non-zero exit means absent. A script that cannot start is an error. The
   agent writes the script to `software-snapins/detect-<entry id>.ps1` under
-  its state directory on Windows, or `.sh` elsewhere, and deletes it after
-  the run. On Windows it runs
+  `C:\Windows\FOGAgentCache` on Windows (0005 decision 14), or `.sh` under its
+  state directory elsewhere, and deletes it after the run. On Windows it runs
   `powershell.exe -NoProfile -NonInteractive -ExecutionPolicy Bypass -File <file>`,
   from the system directory. The file starts with a UTF-8 byte order mark, so
   Windows PowerShell 5.1 reads non-ASCII text correctly. Elsewhere it runs
@@ -153,7 +153,7 @@ writes.
 `software.SnapinBackend` is returned by `BackendFor("snapin")`, with its
 fields empty. `runSoftware` fills them: `Fetch` calls
 `client.Payload(ctx, "software", id, w)`, `WorkDir` is `software-snapins`
-under the state directory, and `Revisions` is the config map.
+under the state directory, or under `C:\Windows\FOGAgentCache` on Windows, and `Revisions` is the config map.
 
 - `Available()` is true on every OS. `Installed()` is an empty map.
 - It is not in `BackendNames()`, so the exclusive pass for a backend with no

@@ -105,8 +105,12 @@ type Fetch func(ctx context.Context, w io.Writer) error
 // used, because it comes from a column that can be stale.
 func Run(ctx context.Context, t Task, dir string, fetches ...Fetch) Result {
 	work := filepath.Join(dir, strconv.Itoa(t.ID))
+	// A machine that went down in a run left its files here.
+	if err := os.RemoveAll(work); err != nil {
+		return Result{Fetched: true, Status: StatusCannotRun, Details: "the folder " + work + " could not be prepared: " + err.Error() + "; check the free space and which program holds a file there"}
+	}
 	if err := os.MkdirAll(work, 0o700); err != nil {
-		return Result{Fetched: true, Status: StatusCannotRun, Details: "workdir: " + err.Error()}
+		return Result{Fetched: true, Status: StatusCannotRun, Details: "the folder " + work + " could not be prepared: " + err.Error() + "; check the free space and which program holds a file there"}
 	}
 	defer os.RemoveAll(work)
 	path := filepath.Join(work, filepath.Base(t.File))

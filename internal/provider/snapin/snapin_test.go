@@ -164,3 +164,21 @@ func TestClip(t *testing.T) {
 		t.Fatalf("clip trimming: %q", got)
 	}
 }
+
+// A machine that went down in a run left files in the task's folder.
+func TestRunStartsInAnEmptyFolder(t *testing.T) {
+	dir := t.TempDir()
+	left := filepath.Join(dir, "3", "pack", "left.txt")
+	if err := os.MkdirAll(filepath.Dir(left), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(left, nil, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	Run(context.Background(), Task{ID: 3, File: "a"}, dir, func(context.Context, io.Writer) error {
+		if _, err := os.Stat(left); !os.IsNotExist(err) {
+			t.Errorf("the old file is still there: %v", err)
+		}
+		return errors.New("stop")
+	})
+}

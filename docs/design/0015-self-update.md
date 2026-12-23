@@ -610,10 +610,10 @@ implying it does.
 ### 6.3 What an update must never touch
 
 The state directory — key, certificate, `config.json`'s enrollment fields.
-Already true today (the MSI upgrade path leaves `C:\ProgramData\FOG\agent`
-alone, proven 2026-09-04) and it must stay true: an update that can break
-enrollment converts a bad build into a fleet that needs re-approving by
-hand.
+Already true today (the MSI upgrade path leaves it alone, proven 2026-09-04;
+0005 decision 13 is the one move, which a revert undoes) and it must stay
+true: an update that can break enrollment converts a bad build into a fleet
+that needs re-approving by hand.
 
 ## 7. Staged rollout
 
@@ -765,7 +765,7 @@ The hazards are real:
 | Hazard | Handling |
 |---|---|
 | A newer agent wrote state fields an older one does not know | Go's `encoding/json` ignores unknown fields by default and the agent nowhere calls `DisallowUnknownFields`, so an old agent *reads* a new `config.json` fine. It will **drop** those fields when it next writes — a lost pending-reboot reason of a new kind, say. Accepted: that cost is far below the cost of having no fleet-wide recovery |
-| A downgrade below the format the state file requires | Guard 1: a compiled-in `MinDowngrade` floor. An agent refuses to become a version below it, reporting `failed`/`below_floor`. Set to the first self-update-capable version initially and raised only when a state change genuinely cannot be read backwards |
+| A downgrade below the format the state file requires | Guard 1: a compiled-in `MinDowngrade` floor. An agent refuses to become a version below it, reporting `failed`/`below_floor`. Set to the first self-update-capable version initially and raised only when a state change genuinely cannot be read backwards. On Windows it is 0.1.52: the state moved out of ProgramData there (0005 decision 13), so an older version would find none and could be given one by any user |
 | A downgrade to something unpublished or tampered with | Guard 2: a downgrade verifies through exactly the same manifest chain as an upgrade. No special case, no shortcut |
 | A downgrade loop with an upgrade | Guard 3: the agent never chooses a downgrade on its own. Only the server's `desired` drives one. The probation revert (6.1 layer 3) is a local `.prev` restore, not a manifest fetch, and it does not re-enter this path |
 
