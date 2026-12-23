@@ -276,6 +276,58 @@ func TestTheNextUpdateInTheMeantime(t *testing.T) {
 	}
 }
 
+// The MSI fails after the server answered, the old version goes on and
+// updates itself, and then the state cannot be moved. That update goes back.
+func TestAFailedMoveAfterAnAnswer(t *testing.T) {
+	m := newMachine(t)
+	m.oldState()
+	m.prepare(false)
+	if err := m.Confirm(); err != nil {
+		t.Fatal(err)
+	}
+	later := time.Now().Add(time.Minute)
+	if err := os.Chtimes(filepath.Join(m.Old, configFile), later, later); err != nil {
+		t.Fatal(err)
+	}
+	// Before the first copy is deleted, so its marker is still there.
+	m.Make = func(string) error { return errors.New("no space") }
+	if _, err := m.Prepare(false); !errors.Is(err, ErrMove) {
+		t.Fatalf("err = %v, want ErrMove", err)
+	}
+	if m.unconfirmed() != m.Old {
+		t.Error("a rollback does not find the old state")
+	}
+	// The same when the new folder is only half deleted.
+	m = newMachine(t)
+	m.oldState()
+	m.prepare(false)
+	if err := m.Confirm(); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Remove(filepath.Join(m.Dir, configFile)); err != nil {
+		t.Fatal(err)
+	}
+	if m.unconfirmed() != m.Old {
+		t.Error("a rollback does not find the old state after half a delete")
+	}
+}
+
+func TestADamagedMarker(t *testing.T) {
+	m := newMachine(t)
+	m.oldState()
+	m.prepare(false)
+	m.write(filepath.Join(m.Dir, movedFile), "")
+	m.write(filepath.Join(m.Dir, configFile), "changed since")
+	m.prepare(false)
+	m.has(m.Dir, configFile, "changed since")
+	if got := m.unconfirmed(); got != "" {
+		t.Errorf("unconfirmed = %q: it stops the rollback of a later update", got)
+	}
+	if err := m.Confirm(); err != nil || exists(m.Old) || exists(filepath.Join(m.Dir, movedFile)) {
+		t.Errorf("the move never ends: %v", err)
+	}
+}
+
 func TestNothingToMove(t *testing.T) {
 	m := newMachine(t)
 	m.prepare(false)

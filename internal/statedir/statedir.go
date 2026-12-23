@@ -170,8 +170,10 @@ func (p Place) loadMoved() (*moved, error) {
 		return nil, err
 	}
 	var m moved
-	if err := json.Unmarshal(b, &m); err != nil {
-		return nil, fmt.Errorf("%s in %s: %w", movedFile, p.Dir, err)
+	if json.Unmarshal(b, &m) != nil {
+		// Damaged. The state beside it is in use, so the next answer of the
+		// server ends the move. An error here would stop every rollback.
+		return &moved{Answered: true}, nil
 	}
 	return &m, nil
 }
@@ -215,7 +217,7 @@ func fileTimes(dir string) (map[string]time.Time, error) {
 // have been wrong.
 func (p Place) oldIsNewer() bool {
 	m, err := p.loadMoved()
-	if err != nil || m == nil {
+	if err != nil || m == nil || m.Files == nil {
 		return false
 	}
 	times, err := fileTimes(p.Old)
@@ -376,7 +378,8 @@ func writeSync(path string, b []byte) error {
 }
 
 // Unconfirmed is the old folder while a rollback of this version's own
-// update goes back to it, or "". The first answer of the server ends that.
+// update goes back to it, or "". The first answer of the server ends that,
+// until the old version runs again.
 // That is also so when the move itself failed. It is an error when the state
 // was moved and the old folder is gone or no longer to be trusted: the
 // version that uses it must not come back.
@@ -385,7 +388,7 @@ func (p Place) Unconfirmed() (string, error) {
 	switch {
 	case err != nil:
 		return "", err
-	case m != nil && m.Answered:
+	case m != nil && m.Answered && !p.oldIsNewer() && exists(filepath.Join(p.Dir, configFile)):
 		return "", nil
 	case m != nil:
 		if err := p.trustOld(); err != nil {
