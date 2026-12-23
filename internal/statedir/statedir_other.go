@@ -16,3 +16,5 @@ func Confirm(string) error { return nil }
 func Undo(_ string, revert func() error) error { return revert() }
 
 func Make(path string) error { return os.MkdirAll(path, 0o700) }
+
+func RunDir(dir string) (string, error) { return dir, nil }

@@ -1475,7 +1475,12 @@ func snapinFetchers(t snapin.Task, fallback snapin.Fetch, out *sayer) []snapin.F
 //     (ok is true then: the rest is the server's to cancel). The caller
 //     runs no further snapin phase this poll.
 func runSnapins(ctx context.Context, st *enroll.State, client *enroll.Client, queue []snapin.Task, out *sayer) (ok, aborted bool) {
-	dir := filepath.Join(st.Dir, "snapins")
+	dir, err := runDir(st.Dir)
+	if err != nil {
+		out.say("snapin: no folder to run it from: " + err.Error() + "; will retry next poll")
+		return false, false
+	}
+	dir = filepath.Join(dir, "snapins")
 	for _, t := range queue {
 		r := snapin.Run(ctx, t, dir, snapinFetchers(t, func(ctx context.Context, w io.Writer) error {
 			return client.Payload(ctx, "snapin", t.ID, w)
@@ -1589,13 +1594,18 @@ func runSoftware(ctx context.Context, st *enroll.State, client *enroll.Client, r
 			w.ManifestDir = filepath.Join(st.Dir, software.WingetManifestDir)
 		}
 		// A snapin entry fetches its snapin over the agent's session, runs
-		// it under the state directory, and reads the revisions it applied
+		// it in the run folder, and reads the revisions it applied
 		// (design 0020).
 		if sb, ok := b.(*software.SnapinBackend); ok {
 			sb.Fetch = func(ctx context.Context, snapinID int, w io.Writer) error {
 				return client.Payload(ctx, "software", snapinID, w)
 			}
-			sb.WorkDir = filepath.Join(st.Dir, softwareSnapinDir)
+			if dir, err := runDir(st.Dir); err != nil {
+				// WorkDir stays empty, so the backend reports it cannot run.
+				out.say("software: no folder to run snapins from: " + err.Error())
+			} else {
+				sb.WorkDir = filepath.Join(dir, softwareSnapinDir)
+			}
 			// One map for both: the backend reads what recordRevision
 			// writes, so it must exist before it is shared.
 			if st.Config.SoftwareRevisions == nil {
@@ -1669,9 +1679,9 @@ func runSoftware(ctx context.Context, st *enroll.State, client *enroll.Client, r
 	return ok, snapinHolders
 }
 
-// softwareSnapinDir is the folder under the state directory where snapin
-// software entries run and keep their detection scripts. Only SYSTEM and
-// Administrators can write the state directory.
+// softwareSnapinDir is the folder under runDir where snapin software
+// entries run and keep their detection scripts. Only SYSTEM and
+// Administrators can write there.
 const softwareSnapinDir = "software-snapins"
 
 // recordRevision keeps the snapin revision a snapin entry applied, from the

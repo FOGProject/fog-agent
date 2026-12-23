@@ -174,6 +174,7 @@ func revertUpdate(st *enroll.State, reason string) (p *update.Probation, err err
 // Package statedir's own, as variables so a test can stand in for Windows.
 var (
 	prepareDir       = statedir.Prepare
+	runDir           = statedir.RunDir
 	unconfirmedState = statedir.Unconfirmed
 	undoMove         = statedir.Undo
 	confirmMove      = statedir.Confirm

@@ -24,8 +24,8 @@ func TestCommandLineIsRaw(t *testing.T) {
 		want string
 	}{
 		{Task{RunWith: "msiexec.exe", RunWithArgs: "/i", Args: `/qn TARGETDIR="C:\Program Files\X"`},
-			`C:\ProgramData\FOG\agent\snapins\3\x.msi`,
-			`msiexec.exe /i "C:\ProgramData\FOG\agent\snapins\3\x.msi" /qn TARGETDIR="C:\Program Files\X"`},
+			`C:\Windows\FOGAgentCache\snapins\3\x.msi`,
+			`msiexec.exe /i "C:\Windows\FOGAgentCache\snapins\3\x.msi" /qn TARGETDIR="C:\Program Files\X"`},
 		{Task{Args: `/S /D=C:\Tools`}, `C:\snap\setup.exe`, `C:\snap\setup.exe /S /D=C:\Tools`},
 	}
 	for _, c := range cases {
@@ -45,12 +45,12 @@ func TestCommandLineIsRaw(t *testing.T) {
 func TestPackCommandLine(t *testing.T) {
 	task := Task{Pack: true, RunWith: `%SystemRoot%\System32\WindowsPowerShell\v1.0\powershell.exe`,
 		RunWithArgs: `-ExecutionPolicy Bypass -File "[FOG_SNAPIN_PATH]\msoffice.ps1"`, Args: "ignored"}
-	cmd, err := packCommand(context.Background(), task, `C:\ProgramData\FOG\agent\snapins\3\pack`)
+	cmd, err := packCommand(context.Background(), task, `C:\Windows\FOGAgentCache\snapins\3\pack`)
 	if err != nil {
 		t.Fatal(err)
 	}
 	root := os.Getenv("SystemRoot")
-	want := root + `\System32\WindowsPowerShell\v1.0\powershell.exe -ExecutionPolicy Bypass -File "C:\ProgramData\FOG\agent\snapins\3\pack\msoffice.ps1"`
+	want := root + `\System32\WindowsPowerShell\v1.0\powershell.exe -ExecutionPolicy Bypass -File "C:\Windows\FOGAgentCache\snapins\3\pack\msoffice.ps1"`
 	if got := cmd.SysProcAttr.CmdLine; got != want {
 		t.Errorf("got  %s\nwant %s", got, want)
 	}

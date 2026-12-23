@@ -247,6 +247,10 @@ The service then does not start, and the Application event log says which path
 is the cause. Install the agent again with `SERVER`. It starts empty, and the
 host enrolls again. Delete the old directory by hand.
 
+Snapins run from `C:\Windows\FOGAgentCache`, which only SYSTEM and
+Administrators can open. Its path has no space, so a snapin that uses
+`[FOG_SNAPIN_PATH]` without quotes works as before.
+
 With `--dir`, choose a directory that only administrators can change, and whose
 parent directories only administrators can change. The agent does not check it.
 

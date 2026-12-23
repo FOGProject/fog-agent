@@ -71,7 +71,6 @@ func (m *machine) oldState() {
 	m.write(filepath.Join(m.Old, configFile), "server A")
 	m.write(filepath.Join(m.Old, "key.pem"), "key")
 	m.write(filepath.Join(m.Old, "profiles", "pin", "cert.pem"), "cert")
-	m.write(filepath.Join(m.Old, "software-snapins", "7", "detect.ps1"), "script")
 	m.write(filepath.Join(m.Old, "snapins", "3", "big.exe"), "payload")
 }
 
@@ -101,7 +100,6 @@ func TestAHealthyStateMovesOnce(t *testing.T) {
 	m.has(m.Dir, configFile, "server A")
 	m.has(m.Dir, "key.pem", "key")
 	m.has(m.Dir, "profiles/pin/cert.pem", "cert")
-	m.has(m.Dir, "software-snapins/7/detect.ps1", "script")
 	if exists(filepath.Join(m.Dir, "snapins")) {
 		t.Error("a download folder was copied")
 	}

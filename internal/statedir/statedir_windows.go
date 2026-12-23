@@ -1,7 +1,9 @@
 package statedir
 
 import (
+	"crypto/sha256"
 	"errors"
+	"fmt"
 	"os"
 	"path/filepath"
 	"strings"
@@ -74,6 +76,30 @@ func Confirm(dir string) error {
 
 func Undo(_ string, revert func() error) error { return place().Undo(revert) }
 
+// RunDir is the folder to run payloads of the state in dir from. It is not
+// the state folder: "Program Files" has a space, and a snapin's arguments
+// may use the path without quotes. Only an administrator can create folders
+// in the Windows folder either.
+func RunDir(dir string) (string, error) {
+	rel, err := filepath.Rel(Default(), dir)
+	if err != nil || !filepath.IsLocal(rel) {
+		return dir, nil
+	}
+	win, err := windows.GetSystemWindowsDirectory()
+	if err != nil {
+		return "", err
+	}
+	run := filepath.Join(win, "FOGAgentCache")
+	if err := makeClosed(run); err != nil {
+		return "", err
+	}
+	if rel != "." {
+		// A credential profile. Task ids are per server.
+		run = filepath.Join(run, fmt.Sprintf("%x", sha256.Sum256([]byte(rel)))[:8])
+	}
+	return run, nil
+}
+
 func installed() bool {
 	k, err := registry.OpenKey(registry.LOCAL_MACHINE, eventSource, registry.QUERY_VALUE)
 	if err != nil {
@@ -86,11 +112,17 @@ func installed() bool {
 // Make creates the folder, or leaves one that is there. A --dir that
 // somebody chose is made with the permissions of the folder above it.
 func Make(path string) error {
-	if fi, err := os.Stat(path); err == nil && fi.IsDir() {
-		return nil
-	}
 	if !strings.EqualFold(filepath.Dir(filepath.Clean(path)), filepath.Dir(Default())) {
 		return os.MkdirAll(path, 0o700)
+	}
+	return makeClosed(path)
+}
+
+// makeClosed creates a folder that only SYSTEM and Administrators can open,
+// or leaves one that is there.
+func makeClosed(path string) error {
+	if fi, err := os.Stat(path); err == nil && fi.IsDir() {
+		return nil
 	}
 	if err := os.MkdirAll(filepath.Dir(path), 0o755); err != nil {
 		return err

@@ -2,12 +2,15 @@ package main
 
 import (
 	"errors"
+	"net/http"
+	"net/http/httptest"
 	"os"
 	"path/filepath"
 	"testing"
 	"time"
 
 	"github.com/FOGProject/fog-agent/internal/enroll"
+	"github.com/FOGProject/fog-agent/internal/provider/snapin"
 	"github.com/FOGProject/fog-agent/internal/provider/update"
 )
 
@@ -98,5 +101,27 @@ func TestARefusedFolderIsNotOpened(t *testing.T) {
 				t.Fatalf("the folder was opened: %v", err)
 			}
 		})
+	}
+}
+
+// A snapin runs from runDir, which has no space in its path on Windows.
+func TestSnapinsRunInTheRunFolder(t *testing.T) {
+	r := runDir
+	t.Cleanup(func() { runDir = r })
+	st := &enroll.State{Dir: t.TempDir()}
+	run := t.TempDir()
+	var asked string
+	runDir = func(dir string) (string, error) { asked = dir; return run, nil }
+	srv := httptest.NewServer(http.NotFoundHandler())
+	t.Cleanup(srv.Close)
+	client := &enroll.Client{ServerURL: srv.URL, HTTP: srv.Client()}
+	queue := []snapin.Task{{ID: 7, File: "a.exe"}}
+	runSnapins(t.Context(), st, client, queue, &sayer{})
+	if _, err := os.Stat(filepath.Join(run, "snapins")); err != nil || asked != st.Dir {
+		t.Fatalf("not run in %s (asked for %q): %v", run, asked, err)
+	}
+	runDir = func(string) (string, error) { return "", errors.New("no") }
+	if ok, aborted := runSnapins(t.Context(), st, client, queue, &sayer{}); ok || aborted {
+		t.Fatalf("ok=%v aborted=%v, want a retry at the next poll", ok, aborted)
 	}
 }
