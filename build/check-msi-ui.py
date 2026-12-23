@@ -116,10 +116,10 @@ def main(msi):
     if not quote or quote[2:4] != ["QuoteProfileSPKIsJs", "QuoteProfileSPKIs"]:
         bad.append("Web SPKI argument quoting custom action is missing")
     sequence = {r[0]: r[1:] for r in table(msi, "InstallExecuteSequence")}
-    if sequence.keys() >= {"QuoteProfileSPKIs", "InstallInitialize", "Setup", "StartServices"}:
+    if sequence.keys() >= {"QuoteProfileSPKIs", "InstallInitialize", "StopServices", "Setup", "StartServices"}:
         if not (int(sequence["QuoteProfileSPKIs"][1]) < int(sequence["InstallInitialize"][1])
-                < int(sequence["Setup"][1]) < int(sequence["StartServices"][1])):
-            bad.append("Web SPKI quoting and Setup must run before the service starts")
+                < int(sequence["StopServices"][1]) < int(sequence["Setup"][1]) < int(sequence["StartServices"][1])):
+            bad.append("Web SPKI quoting must run before InstallInitialize, and Setup between StopServices and StartServices")
     else:
         bad.append("Web SPKI setup actions are missing from InstallExecuteSequence")
 

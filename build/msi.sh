@@ -97,8 +97,10 @@ wixllog="$(mktemp)"
 wixl -a x64 --ext ui -D "Version=${msiver}" -D "Exe=${exe}" -o "$out" build/msi/fog-agent.wxs 2>&1 | tee "$wixllog"
 
 # wixl 0.106 does not transfer Secure="yes" into SecureCustomProperties
-# for this user-defined property. Keep the existing entries and explicitly
-# transfer the list from the client to the elevated execute sequence.
+# for any property of ours. Add only this one: the quoting action refuses it
+# on a repair, which a user without administrator rights can start. Keep the
+# existing entries and explicitly transfer the list from the client to the
+# elevated execute sequence.
 propertyidt="$(mktemp)"
 msiinfo export "$out" Property |
     awk 'BEGIN{FS=OFS="\t"}

@@ -113,7 +113,8 @@ sudo fog-agent setup --server https://fog.example.org/fog --profile-spkis "$pins
 
 Pass `--ca FILE` if the server certificates need an explicit trust bundle.
 Start the unit with `fog-agent run` using the same state directory. Stop the
-unit before adding approvals to an existing installation. For an enrolled
+unit before adding approvals to an existing installation: on Linux and macOS
+setup cannot see whether it runs. For an enrolled
 single-server agent, first bind the existing credential with
 `fog-agent profiles enable --spki <verified-web-spki>`. See the
 [Windows setup guide](docs/install-windows.md#provision-credential-profiles-in-a-silent-install)

@@ -155,7 +155,22 @@ The agent still validates the HTTPS chain, hostname and Web SPKI. Each
 server applies its own enrollment policy. Leave `TOKEN` empty in profile
 mode. For an already enrolled single-server agent, stop the service and run
 `fog-agent profiles enable --spki <verified-web-spki>` against its existing
-server before provisioning more pins.
+server before provisioning more pins. If that agent is older than the
+`profiles` command, upgrade it without `PROFILESPKIS` first.
+
+An installed agent takes more approvals from an upgrade to a newer MSI with
+`PROFILESPKIS`, or from an administrator prompt as below. A repair or a
+reinstall of the same MSI with `PROFILESPKIS` stops with an error, because
+a user without administrator rights can start a repair.
+
+```powershell
+Stop-Service fog-agent
+& "$env:ProgramFiles\FOG\fog-agent.exe" setup --profile-spkis $pins
+Start-Service fog-agent
+```
+
+A computer that still waits for approval sends a new request when the
+list turns credential profiles on. Approve the new one in Host Management.
 
 ## What the installer does, in order
 
@@ -169,7 +184,8 @@ server before provisioning more pins.
 - puts `fog-agent.exe` in `%ProgramFiles%\FOG`
 - runs `fog-agent setup` as SYSTEM, which settles the server URL and what
   to trust in `%ProgramFiles%\FOG\agent`, which only SYSTEM and
-  Administrators can open, and makes the first enrollment request. Where a
+  Administrators can open, and makes the first enrollment request (with
+  credential profiles, the service makes it). Where a
   fingerprint was confirmed rather than a file given, this step fetches the certificate again itself and refuses anything that does
   not match: the wizard runs unelevated and hands across the fingerprint
   only, never the certificate. For a certificate the computer already
@@ -233,6 +249,8 @@ From an administrator prompt:
 ```
 fog-agent.exe service install --server https://fog.example.org/fog [--token T]
 ```
+
+For credential profiles, pass `--profile-spkis` in place of `--token`.
 
 Run it with no flags and it asks the same questions the wizard asks, so this
 works too:
