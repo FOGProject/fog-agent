@@ -49,6 +49,9 @@
          and without this the second one registers alongside the first
          instead of replacing it. The lab host carried two "FOG Agent" rows
          in Add/Remove Programs on 2026-09-06 for exactly that reason. -->
+    <!-- build/msi.sh moves RemoveExistingProducts to just after
+         InstallInitialize (wixl has no Schedule attribute), so a failed
+         upgrade rolls the removal of the old version back. -->
     <MajorUpgrade AllowSameVersionUpgrades="yes"
                   DowngradeErrorMessage="A newer FOG Agent is already installed." />
 

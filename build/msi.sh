@@ -160,6 +160,16 @@ msiinfo export "$out" File | awk -v v="${msiver}.0" 'BEGIN{FS=OFS="\t"} NR>3 && 
 msibuild "$out" -i "$fileidt"
 rm -f "$fileidt"
 
+# 6. Remove the old version inside the install transaction. wixl puts
+# RemoveExistingProducts before InstallInitialize and ignores MajorUpgrade's
+# Schedule attribute. There, a setup that failed after it left the PC with no
+# agent at all; after InstallInitialize, the rollback puts the old one back.
+seqidt="$(mktemp)"
+msiinfo export "$out" InstallExecuteSequence \
+    | awk 'BEGIN{FS=OFS="\t"} NR>3 && $1=="RemoveExistingProducts"{sub(/^[0-9]+/, "1510", $3)} {print}' >"$seqidt"
+msibuild "$out" -i "$seqidt"
+rm -f "$seqidt"
+
 # Prove the table the engine will read actually carries both UpgradeCodes,
 # and that the exe is now versioned; a silent msibuild miss would ship the
 # broken package again.
@@ -169,6 +179,16 @@ if [[ $(msiinfo export "$out" Upgrade | grep -c '{') -lt 2 ]]; then
 fi
 if ! msiinfo export "$out" File | awk 'BEGIN{FS="\t"} $1=="AgentExe"{exit ($5=="" ? 1 : 0)} END{}'; then
     echo "build/msi.sh: File.Version was not set on the agent exe" >&2
+    exit 1
+fi
+
+# The old version must be removed inside the transaction (after
+# InstallInitialize) and before the new files land, or a failed upgrade
+# leaves the PC with no agent.
+if ! msiinfo export "$out" InstallExecuteSequence | awk 'BEGIN{FS="\t"}
+        {gsub(/\r/, "")} $1=="InstallInitialize"{i=$3} $1=="RemoveExistingProducts"{r=$3} $1=="ProcessComponents"{p=$3}
+        END{exit !(i && r && p && r+0>i+0 && r+0<p+0)}'; then
+    echo "build/msi.sh: RemoveExistingProducts is not inside the install transaction" >&2
     exit 1
 fi
 
