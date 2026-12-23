@@ -102,6 +102,9 @@ func cmdProfiles(args []string) error {
 			return errors.New("stop the fog-agent service before enabling credential profiles")
 		}
 	}
+	if err := settleDir(*f.dir, false, &sayer{}); err != nil {
+		return err
+	}
 	st, err := enroll.Load(*f.dir)
 	if args[0] == "enable" && err == nil {
 		st, err = openState(f)

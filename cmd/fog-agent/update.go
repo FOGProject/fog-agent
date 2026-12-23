@@ -17,6 +17,7 @@ import (
 	"github.com/FOGProject/fog-agent/internal/provider"
 	"github.com/FOGProject/fog-agent/internal/provider/update"
 	"github.com/FOGProject/fog-agent/internal/release"
+	"github.com/FOGProject/fog-agent/internal/statedir"
 )
 
 // DefaultManifestURL is where this build looks for the signed release
@@ -51,6 +52,23 @@ const firstSelfUpdatingVersion = "0.1.2"
 // ignores profiles, so profile mode never downgrades below it.
 const firstProfileVersion = "0.1.51"
 
+// firstMovedVersion is the first release that keeps its state under Program
+// Files on Windows (package statedir). An older one looks in ProgramData,
+// finds nothing, and obeys whoever puts a state there. So a Windows host
+// never goes back below it, apart from the rollback of the update that moved
+// the state, which still has the old folder.
+const firstMovedVersion = "0.1.52"
+
+func downgradeFloor(goos string, profiles bool) string {
+	switch {
+	case goos == "windows":
+		return firstMovedVersion
+	case profiles:
+		return firstProfileVersion
+	}
+	return firstSelfUpdatingVersion
+}
+
 // probationWindow is how long a new binary has to complete one successful
 // authenticated poll. Three poll intervals at the five-minute default:
 // long enough that one missed poll is not a revert, short enough that a
@@ -69,15 +87,12 @@ func updateConfig(st *enroll.State) update.Config {
 		exe = ""
 	}
 	roots, n := release.Roots()
-	minVersion := firstSelfUpdatingVersion
-	if _, enabled, err := st.Profiles(); st.ProfileBound() || enabled || err != nil {
-		// An older binary can ignore the profile marker and send the
-		// legacy credential to an unexpected peer. Any release from
-		// firstProfileVersion on honors it, so a downgrade between those
-		// is allowed. Automatic rollback still restores the binary that
-		// armed this update.
-		minVersion = firstProfileVersion
-	}
+	// An older binary can ignore the profile marker and send the legacy
+	// credential to an unexpected peer. Any release from firstProfileVersion
+	// on honors it, so a downgrade between those is allowed. Automatic
+	// rollback still restores the binary that armed this update.
+	_, enabled, err := st.Profiles()
+	minVersion := downgradeFloor(runtime.GOOS, st.ProfileBound() || enabled || err != nil)
 	return update.Config{
 		Current:            Version,
 		GOOS:               runtime.GOOS,
@@ -147,10 +162,64 @@ func manifestClient(st *enroll.State) *http.Client {
 // manager starts what was just restored.
 func checkProbation(st *enroll.State, out *sayer) bool {
 	return checkProbationWithRevert(st, out, func(reason string) error {
-		_, err := update.Revert(updateConfig(st), reason)
+		_, err := revertUpdate(st, reason)
 		return err
 	})
 }
+
+// revertUpdate puts the previous version back. When this version moved the
+// state here (package statedir), the previous one still uses the old folder,
+// so its record and its config are the ones to put back.
+func revertUpdate(st *enroll.State, reason string) (p *update.Probation, err error) {
+	cfg := updateConfig(st)
+	old, err := unconfirmedState(cfg.StateDir)
+	if err != nil {
+		return nil, err
+	}
+	if old == "" {
+		return update.Revert(cfg, reason)
+	}
+	if armed, err := update.LoadProbation(old); err != nil {
+		return nil, err
+	} else if armed == nil {
+		return update.Revert(cfg, reason)
+	}
+	cfg.StateDir = old
+	err = undoMove(func() error {
+		p, err = update.Revert(cfg, reason)
+		return err
+	})
+	return p, err
+}
+
+// revertFailedMove is the probation check of an update that cannot move the
+// state here, and so never gets to checkProbation.
+func revertFailedMove(dir string, out *sayer) bool {
+	old, err := unconfirmedState(dir)
+	if err != nil || old == "" {
+		return false
+	}
+	p, err := update.LoadProbation(old)
+	if err != nil || p == nil || !p.Due(time.Now()) {
+		return false
+	}
+	if _, err := revertUpdate(&enroll.State{Dir: dir}, "the state could not be moved"); err != nil {
+		out.say("update: REVERT FAILED: " + err.Error())
+		return false
+	}
+	out.say("update: reverted to " + p.From)
+	return true
+}
+
+// Package statedir's own, as variables so a test can stand in for Windows.
+var (
+	prepareDir       = statedir.Prepare
+	runDir           = statedir.RunDir
+	openSetupLog     = setupLog
+	unconfirmedState = statedir.Unconfirmed
+	undoMove         = statedir.Undo
+	confirmMove      = statedir.Confirm
+)
 
 func checkProbationWithRevert(st *enroll.State, out *sayer, revert func(string) error) bool {
 	p, err := update.LoadProbation(st.DeviceDir())
@@ -183,17 +252,23 @@ func checkProbationWithRevert(st *enroll.State, out *sayer, revert func(string) 
 // checks, but that it can still talk to the server that manages it.
 func passedProbation(st *enroll.State, out *sayer) {
 	p, err := update.LoadProbation(st.DeviceDir())
-	if err != nil || p == nil {
+	if err != nil {
 		return
 	}
-	// Probation is device-wide: a successful authenticated poll from any
-	// profile proves the new binary can still talk to a managing server.
-	// ProfileSPKI only routes the rollback report (see reportRevert).
-	if err := update.ClearProbation(st.DeviceDir()); err != nil {
-		out.say("update: clearing probation: " + err.Error())
-		return
+	if p != nil {
+		// Probation is device-wide: a successful authenticated poll from any
+		// profile proves the new binary can still talk to a managing server.
+		// ProfileSPKI only routes the rollback report (see reportRevert).
+		if err := update.ClearProbation(st.DeviceDir()); err != nil {
+			out.say("update: clearing probation: " + err.Error())
+			return
+		}
+		out.say(fmt.Sprintf("update: %s polled successfully; %s -> %s is now the installed version", p.To, p.From, p.To))
 	}
-	out.say(fmt.Sprintf("update: %s polled successfully; %s -> %s is now the installed version", p.To, p.From, p.To))
+	// Last: after it a revert has no old state to go back to.
+	if err := confirmMove(st.DeviceDir()); err != nil {
+		out.say("state directory: " + err.Error())
+	}
 }
 
 // reportRevert tells the server about a revert that has already happened.
@@ -251,7 +326,7 @@ func cmdUpdateRevert(args []string) error {
 	// the new binary ran but never reached the server, while this one
 	// means it could not stay running at all -- or that somebody was
 	// standing at the machine.
-	p, err := update.Revert(updateConfig(st), "restart limit or run by hand")
+	p, err := revertUpdate(st, "restart limit or run by hand")
 	if err != nil {
 		return err
 	}

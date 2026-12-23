@@ -21,6 +21,7 @@ import (
 	"github.com/FOGProject/fog-agent/internal/provider/directoryjoin"
 	"github.com/FOGProject/fog-agent/internal/provider/power"
 	"github.com/FOGProject/fog-agent/internal/reboot"
+	"github.com/FOGProject/fog-agent/internal/statedir"
 	"github.com/FOGProject/fog-agent/internal/usersession"
 )
 
@@ -223,7 +224,7 @@ func Load(dir string) (*State, error) {
 	// Created here, not in EnsureKey, so whatever is written first -- the
 	// CA bundle, the config, the key -- finds the directory. `run` writes
 	// the bundle before it ever touches the key.
-	if err := os.MkdirAll(dir, 0o700); err != nil {
+	if err := statedir.Make(dir); err != nil {
 		return nil, err
 	}
 	st := &State{Dir: dir}

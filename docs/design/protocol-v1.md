@@ -498,8 +498,9 @@ reason for the reboot coordinator, the way the legacy client's post-snapin
 restart was forced; every shutdown reason together means a shutdown, one
 reason that needs the machine back means a reboot.
 
-Payloads land under the state directory in a root-only directory named
-by task id and are deleted after the run, whatever happened.
+Payloads land under the state directory, or under `C:\Windows\FOGAgentCache` on
+Windows (0005 decision 14), in a root-only directory named by task id. They are
+deleted after the run, whatever happened.
 
 ### Power
 

@@ -110,7 +110,7 @@ msiexec /i fog-agent-1.2.3-x64.msi /qn SERVER=https://fog.example.org/fog TOKEN=
 A silent install for a server on FOG's own certificates, with no `CA` and no
 `CAFINGERPRINT`, fails, and it should: nothing says which certificate to
 trust, and nobody is there to ask. The reason is in the msiexec log (`/l*v`)
-and in `C:\ProgramData\FOG\fog-agent.log`.
+and in `C:\Program Files\FOG\fog-agent.log`.
 
 Give msiexec the bare file name or the full path of the MSI. Do not give it
 a `.\` prefix. PowerShell tab completion adds one. With `.\`, msiexec stops
@@ -133,20 +133,21 @@ ends. To wait for it and read its exit code, run it through `Start-Process`:
   installed, as a related product: two agents on one host consume the same
   server rows, and the legacy power module was seen taking an on-demand
   shutdown before the agent could
+  - an install that then fails puts the legacy client back, but not the
+    certificates and scheduled tasks that its own uninstall deleted. Install
+    the agent again, or repair the legacy client
 - puts `fog-agent.exe` in `%ProgramFiles%\FOG`
 - runs `fog-agent setup` as SYSTEM, which settles the server URL and what
-  to trust in `%ProgramData%\FOG\agent`, cuts that directory's ACL down to
-  SYSTEM and Administrators before the key is generated (ProgramData lets
-  every user read what others create), and makes the first enrollment
-  request. Where a fingerprint was confirmed rather than a file given, this
-  step fetches the certificate again itself and refuses anything that does
+  to trust in `%ProgramFiles%\FOG\agent`, which only SYSTEM and
+  Administrators can open, and makes the first enrollment request. Where a
+  fingerprint was confirmed rather than a file given, this step fetches the certificate again itself and refuses anything that does
   not match: the wizard runs unelevated and hands across the fingerprint
   only, never the certificate. For a certificate the computer already
   trusts, this step makes that check again itself. A server that does not answer at install
   time is not an install failure: the token is kept and the service keeps
   trying. A bad CA path, a fingerprint that does not match, or an
-  unwritable directory fails the install, with the reason in the msiexec
-  log
+  unwritable directory fails the install, with the reason in
+  `C:\Program Files\FOG\fog-agent.log`
 - registers the service (automatic start) and starts it
 
 A newer MSI installed over an older one replaces the binary in place and
@@ -189,7 +190,7 @@ every clone polled as the captured machine and took its name.
 
 The check cannot separate machines whose firmware has no UUID or serial of
 its own: all empty, or all the same placeholder. For those, stop the
-service and delete `key.pem` and `cert.pem` from `%ProgramData%\FOG\agent`
+service and delete `key.pem` and `cert.pem` from `%ProgramFiles%\FOG\agent`
 immediately before capture.
 
 The MSI is built on Linux with `build/msi.sh` (needs `wixl` from
@@ -230,9 +231,54 @@ anything, for a service registered some other way.
 Other commands: `service status`, `service stop`, `service start`,
 `service uninstall`.
 
+## The move out of ProgramData
+
+Up to v0.1.51 the state directory was `%ProgramData%\FOG\agent` and the log
+was beside it. Every user may create folders in ProgramData, so a user could
+make that one first and stay its owner. Only an administrator can create
+folders under Program Files.
+
+The first start of a newer version, or its install, copies the state. The host
+keeps its identity. The old directory is deleted at the first poll that the
+server answers 15 minutes or more after the copy. Before that, a rollback to
+the older version still finds its state. The old log stays where it is.
+
+The agent does not use an old directory that a user could have changed. That is
+one where an account other than SYSTEM or Administrators owns the directory,
+`%ProgramData%\FOG` above it, or a file in it, or may replace or change them. A
+link counts too. That users may add other files to `%ProgramData%\FOG` does not
+matter. The service then does not start. Its log and the Application event log
+say which path is the cause. An install without `SERVER` fails for the same
+reason, and the older version stays. An update that the agent installed itself
+stays in place and does not go back: the older version would trust that
+directory. The server saw the update as applied, and then hears nothing from
+the host. Install the agent again with `SERVER`. It starts empty, and the
+host enrolls again. Delete the old directory by hand.
+
+An administrator's own account can own a file there, for example after
+`takeown`. The agent refuses that file too. If you are sure of the content, give
+it to Administrators, and the next start moves it:
+
+    icacls "%ProgramData%\FOG" /setowner *S-1-5-32-544 /T
+
+After `fog-agent service uninstall` with an older version, an install by the
+MSI does not use the old directory either, and the host enrolls again.
+
+The server cannot set a Windows host back to a version before v0.1.52. An older
+version finds no state. Only the automatic rollback of the update that moved the
+state can do that.
+
+Snapins run from `C:\Windows\FOGAgentCache`, which only SYSTEM and
+Administrators can open. Its path has no space, so a snapin that uses
+`[FOG_SNAPIN_PATH]` without quotes works as before.
+
+With `--dir`, choose a directory that only administrators can change, and whose
+parent directories only administrators can change. The agent does not check it,
+unless it is the old one in ProgramData.
+
 ## The log
 
-The service writes `C:\ProgramData\FOG\fog-agent.log`, rolled to
+The service writes `C:\Program Files\FOG\fog-agent.log`, rolled to
 `fog-agent.log.1` past 1 MB. This is the file to post on the forums when
 something is wrong: it is deliberately outside the locked state directory
 so any user of the machine can read and attach it, and it carries no

@@ -147,15 +147,15 @@ func Run(ctx context.Context, d Desired, cfg Config) (provider.Result, bool) {
 		// exists to not repeat (design 0015 section 2.2).
 		return failed(fmt.Sprintf("%s: %q", DetailBadVersion, d.Version)), false
 	}
-	switch Compare(cfg.Current, d.Version) {
-	case 0:
+	if Compare(cfg.Current, d.Version) == 0 {
 		return provider.Result{Status: provider.StatusUnchanged,
 			Detail: "already " + cfg.Current}, false
-	case 1:
-		if cfg.MinDowngrade != "" && Compare(d.Version, cfg.MinDowngrade) < 0 {
-			return failed(fmt.Sprintf("%s: %s is below this build's floor of %s",
-				DetailBelowFloor, d.Version, cfg.MinDowngrade)), false
-		}
+	}
+	// Not only for a downgrade: a build between two releases calls itself
+	// 0.1.51-3-gabc, which counts as older than 0.1.51.
+	if cfg.MinDowngrade != "" && Compare(d.Version, cfg.MinDowngrade) < 0 {
+		return failed(fmt.Sprintf("%s: %s is below this build's floor of %s",
+			DetailBelowFloor, d.Version, cfg.MinDowngrade)), false
 	}
 	if cfg.RootCount == 0 {
 		// Nothing could ever verify, so this is a fact about the build

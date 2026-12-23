@@ -43,6 +43,7 @@ import (
 	"github.com/FOGProject/fog-agent/internal/provider/update"
 	"github.com/FOGProject/fog-agent/internal/provider/wake"
 	"github.com/FOGProject/fog-agent/internal/reboot"
+	"github.com/FOGProject/fog-agent/internal/statedir"
 )
 
 // Version is stamped by the release build (-ldflags "-X main.Version=...").
@@ -426,6 +427,9 @@ func cmdEnroll(args []string) error {
 	if err := fs.Parse(args); err != nil {
 		return err
 	}
+	if err := settleDir(*f.dir, false, &sayer{}); err != nil {
+		return err
+	}
 	st, err := openState(f)
 	if err != nil {
 		return err
@@ -492,6 +496,30 @@ func cmdEnroll(args []string) error {
 func cmdRun(args []string) error {
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt)
 	defer stop()
+	return startAgent(ctx, args)
+}
+
+// settleDir runs before anything in the state directory is opened, and says
+// what it did.
+func settleDir(dir string, reinstall bool, out *sayer) error {
+	notes, err := prepareDir(dir, reinstall)
+	for _, n := range notes {
+		out.say("state directory: " + n)
+	}
+	return err
+}
+
+// startAgent settles the state directory before anything in it is opened,
+// and then runs the agent.
+func startAgent(ctx context.Context, args []string) error {
+	dir, out := dirArg(args), &sayer{}
+	err := settleDir(dir, false, out)
+	if errors.Is(err, statedir.ErrMove) && revertFailedMove(dir, out) {
+		return errUpdated
+	}
+	if err != nil {
+		return err
+	}
 	return runAgent(ctx, args)
 }
 
@@ -1467,7 +1495,12 @@ func snapinFetchers(t snapin.Task, fallback snapin.Fetch, out *sayer) []snapin.F
 //     (ok is true then: the rest is the server's to cancel). The caller
 //     runs no further snapin phase this poll.
 func runSnapins(ctx context.Context, st *enroll.State, client *enroll.Client, queue []snapin.Task, out *sayer) (ok, aborted bool) {
-	dir := filepath.Join(st.Dir, "snapins")
+	dir, err := runDir(st.Dir)
+	if err != nil {
+		out.say("snapin: no folder to run it from: " + err.Error() + "; will retry next poll")
+		return false, false
+	}
+	dir = filepath.Join(dir, "snapins")
 	for _, t := range queue {
 		r := snapin.Run(ctx, t, dir, snapinFetchers(t, func(ctx context.Context, w io.Writer) error {
 			return client.Payload(ctx, "snapin", t.ID, w)
@@ -1581,13 +1614,18 @@ func runSoftware(ctx context.Context, st *enroll.State, client *enroll.Client, r
 			w.ManifestDir = filepath.Join(st.Dir, software.WingetManifestDir)
 		}
 		// A snapin entry fetches its snapin over the agent's session, runs
-		// it under the state directory, and reads the revisions it applied
+		// it in the run folder, and reads the revisions it applied
 		// (design 0020).
 		if sb, ok := b.(*software.SnapinBackend); ok {
 			sb.Fetch = func(ctx context.Context, snapinID int, w io.Writer) error {
 				return client.Payload(ctx, "software", snapinID, w)
 			}
-			sb.WorkDir = filepath.Join(st.Dir, softwareSnapinDir)
+			if dir, err := runDir(st.Dir); err != nil {
+				// WorkDir stays empty, so the backend reports it cannot run.
+				out.say("software: no folder to run snapins from: " + err.Error())
+			} else {
+				sb.WorkDir = filepath.Join(dir, softwareSnapinDir)
+			}
 			// One map for both: the backend reads what recordRevision
 			// writes, so it must exist before it is shared.
 			if st.Config.SoftwareRevisions == nil {
@@ -1661,9 +1699,9 @@ func runSoftware(ctx context.Context, st *enroll.State, client *enroll.Client, r
 	return ok, snapinHolders
 }
 
-// softwareSnapinDir is the folder under the state directory where snapin
-// software entries run and keep their detection scripts. Only SYSTEM and
-// Administrators can write the state directory.
+// softwareSnapinDir is the folder under runDir where snapin software
+// entries run and keep their detection scripts. Only SYSTEM and
+// Administrators can write there.
 const softwareSnapinDir = "software-snapins"
 
 // recordRevision keeps the snapin revision a snapin entry applied, from the
@@ -2426,7 +2464,7 @@ func stdinIsConsole() bool {
 // registers and starts: the MSI on Windows, a package's unit elsewhere. It
 // is the install-time half of `service install` without the service
 // control manager half.
-func cmdSetup(args []string) error {
+func cmdSetup(args []string) (err error) {
 	fs := flag.NewFlagSet("setup", flag.ContinueOnError)
 	f := addCommonFlags(fs)
 	if err := fs.Parse(args); err != nil {
@@ -2435,11 +2473,23 @@ func cmdSetup(args []string) error {
 	// Under msiexec there is no console, so what setup says goes to the
 	// service log as well, where the person reading an install failure
 	// will look.
-	if lf, err := setupLog(*f.dir); err == nil && lf != nil {
-		defer lf.Close()
-		logOut = io.MultiWriter(logOut, lf)
+	if lf, lerr := openSetupLog(*f.dir); lerr == nil && lf != nil {
+		console := logOut
+		logOut = io.MultiWriter(console, lf)
+		defer func() {
+			logOut = console
+			if err != nil {
+				// The caller prints it to the console only.
+				fmt.Fprintln(lf, time.Now().Format(time.RFC3339), "setup failed:", err)
+			}
+			lf.Close()
+		}()
 	}
+	// Before anything in the state directory is opened. The log is beside it.
 	out := &sayer{}
+	if err := settleDir(*f.dir, *f.server != "", out); err != nil {
+		return err
+	}
 	if _, err := prepareState(f, out); err != nil {
 		return err
 	}
