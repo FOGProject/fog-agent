@@ -13,7 +13,6 @@ import (
 	"time"
 
 	"github.com/FOGProject/fog-agent/internal/enroll"
-	"github.com/FOGProject/fog-agent/internal/provider/update"
 )
 
 // A probe is an anonymous TLS handshake with the server. A session does not
@@ -96,10 +95,8 @@ func cmdProfiles(args []string) error {
 	}
 	if args[0] == "enable" {
 		// Design 0021: enabling rewrites state a running agent reads.
-		if running, err := agentServiceRunning(); err != nil {
+		if err := requireStoppedProfileService(); err != nil {
 			return err
-		} else if running {
-			return errors.New("stop the fog-agent service before enabling credential profiles")
 		}
 	}
 	if err := settleDir(*f.dir, false, &sayer{}); err != nil {
@@ -134,12 +131,8 @@ func cmdProfiles(args []string) error {
 			return err
 		}
 		if !alreadyEnabled {
-			p, err := update.LoadProbation(st.DeviceDir())
-			if err != nil {
+			if err := checkProfileProbation(st); err != nil {
 				return err
-			}
-			if p != nil {
-				return errors.New("finish the current binary update probation before enabling credential profiles")
 			}
 		}
 		return st.EnableProfiles(ctx, *pin)

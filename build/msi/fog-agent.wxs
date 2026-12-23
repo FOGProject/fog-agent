@@ -27,6 +27,8 @@
     CA          path to a saved CA certificate to pin, PEM or DER, instead
                 of asking the server: for a CA this machine does not trust
     TOKEN       enrollment token minted by an admin
+    PROFILESPKIS
+                comma-separated, administrator-approved Web SPKIs
     WEBADDRESS, WEBROOT
                 the legacy client's names, honored when SERVER is absent:
                 SERVER becomes https://[WEBADDRESS][WEBROOT]
@@ -76,6 +78,7 @@
     <Property Id="SERVER" Secure="yes" />
     <Property Id="CA" Secure="yes" />
     <Property Id="TOKEN" Secure="yes" />
+    <Property Id="PROFILESPKIS" Secure="yes" />
 
     <!-- The wizard asks the server what to trust before anything trusts
          it, and shows the answer: the fingerprint of FOG's own CA, for
@@ -146,15 +149,22 @@
          client: only when SERVER was not given. -->
     <CustomAction Id="ServerFromLegacyNames" Property="SERVER" Value="https://[WEBADDRESS][WEBROOT]" />
 
+    <!-- Preserve the raw property as one argument so setup can report the
+         actual bad entry, including embedded quotes and backslashes. -->
+    <Binary Id="QuoteProfileSPKIsJs" SourceFile="build/msi/quote-profile-spkis.js" />
+    <CustomAction Id="QuoteProfileSPKIs" BinaryKey="QuoteProfileSPKIsJs"
+                  JScriptCall="QuoteProfileSPKIs" Execute="immediate" Return="check" />
+
     <!-- setup runs as SYSTEM (Impersonate no) once the exe is on disk and
          before the service starts. Empty properties become empty flags,
          which the agent reads as absent. Return check: a bad CA path or an
          unwritable state directory must fail the install visibly. -->
     <CustomAction Id="Setup" FileKey="AgentExe"
-                  ExeCommand="setup --server &quot;[SERVER]&quot; --ca &quot;[CA]&quot; --ca-fingerprint &quot;[CAFINGERPRINT]&quot; --token &quot;[TOKEN]&quot;"
+                  ExeCommand="setup --server &quot;[SERVER]&quot; --ca &quot;[CA]&quot; --ca-fingerprint &quot;[CAFINGERPRINT]&quot; --token &quot;[TOKEN]&quot; &quot;--profile-spkis=[ProfileSPKIArgument]&quot;"
                   Execute="deferred" Impersonate="no" Return="check" />
 
     <InstallExecuteSequence>
+      <Custom Action="QuoteProfileSPKIs" Before="InstallInitialize">NOT REMOVE AND PROFILESPKIS</Custom>
       <Custom Action="ServerFromLegacyNames" After="InstallInitialize">NOT SERVER AND WEBADDRESS</Custom>
       <Custom Action="Setup" After="InstallFiles">NOT REMOVE</Custom>
     </InstallExecuteSequence>

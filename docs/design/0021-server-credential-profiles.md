@@ -47,6 +47,16 @@ fingerprint against the intended server. The legacy state stays in its
 original directory and is selected only by that binding. Use
 `profiles probe` to display the verified peer fingerprint and
 `profiles allow --spki SHA256` to approve the currently reachable peer.
+For unattended deployments, `setup --profile-spkis` accepts a
+comma-separated list of independently confirmed lowercase Web SPKIs. The
+Windows MSI forwards `PROFILESPKIS` to the same setup command used by
+systemd and launchd deployments. Setup validates the whole list before
+writing, adds approvals to the existing store and reports the resulting
+set. A nonempty list explicitly enables profiles on a fresh install.
+An enrolled single-server agent must first use `profiles enable --spki`
+to verify and bind its existing credential. Upgrades without a list keep
+the current mode, approvals and credentials.
+
 The server still issues its own client certificate. No enrollment tokens
 are sent in profile mode. An existing server can also authorize a recent
 local deployment under its native policy. Approval stays on the server:

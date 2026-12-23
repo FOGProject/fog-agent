@@ -2585,8 +2585,12 @@ func stdinIsConsole() bool {
 func cmdSetup(args []string) (err error) {
 	fs := flag.NewFlagSet("setup", flag.ContinueOnError)
 	f := addCommonFlags(fs)
+	pins := addProfileSetupFlag(fs)
 	if err := fs.Parse(args); err != nil {
 		return err
+	}
+	if *pins != "" && fs.NArg() != 0 {
+		return errors.New("unexpected setup argument")
 	}
 	// Under msiexec there is no console, so what setup says goes to the
 	// service log as well, where the person reading an install failure
@@ -2605,10 +2609,7 @@ func cmdSetup(args []string) (err error) {
 	}
 	// Before anything in the state directory is opened. The log is beside it.
 	out := &sayer{}
-	if err := settleDir(*f.dir, *f.server != "", out); err != nil {
-		return err
-	}
-	if _, err := prepareState(f, out); err != nil {
+	if err := prepareSetupState(f, *pins, out); err != nil {
 		return err
 	}
 	return postSetup()
@@ -2735,7 +2736,7 @@ func prepareState(f commonFlags, out *sayer) (*enroll.State, error) {
 		if *f.token != "" {
 			return nil, errors.New("--token is unavailable in credential profile mode")
 		}
-		if err := restrictStateDir(*f.dir); err != nil {
+		if err := restrictSetupStateDir(*f.dir); err != nil {
 			return nil, err
 		}
 		// The service owns profile selection and enrollment. In particular
@@ -2749,7 +2750,7 @@ func prepareState(f commonFlags, out *sayer) (*enroll.State, error) {
 	if err != nil {
 		return nil, err
 	}
-	if err := restrictStateDir(*f.dir); err != nil {
+	if err := restrictSetupStateDir(*f.dir); err != nil {
 		return nil, err
 	}
 	if len(st.Cert) > 0 {

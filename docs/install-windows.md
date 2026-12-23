@@ -105,6 +105,7 @@ msiexec /i fog-agent-1.2.3-x64.msi /qn SERVER=https://fog.example.org/fog TOKEN=
 | `CAFINGERPRINT` | SHA-256 of the certificate the server publishes, for a server on FOG's own certificates. The agent fetches that certificate itself and refuses anything whose fingerprint is not this one. Colons, spaces and case do not matter. Given for a server on a machine-trusted certificate, the install fails rather than ignore it |
 | `CA` | path to a saved CA certificate to pin, PEM or DER, instead of asking the server. It is for a CA the machine does not trust |
 | `TOKEN` | enrollment token minted by an admin. Optional: without one the host is pending until an admin approves it in Host Management |
+| `PROFILESPKIS` | optional comma-separated list of approved Web SPKIs for credential profiles |
 | `WEBADDRESS`, `WEBROOT` | the legacy client's names, honored when `SERVER` is absent: `SERVER` becomes `https://WEBADDRESS` + `WEBROOT` |
 
 A silent install for a server on FOG's own certificates, with no `CA` and no
@@ -126,6 +127,35 @@ ends. To wait for it and read its exit code, run it through `Start-Process`:
 ```
 
 `0` is success. `3010` is success that needs a reboot.
+
+### Provision credential profiles in a silent install
+
+Pass `PROFILESPKIS` to approve the Web certificate keys of independent
+FOG servers that serve the same agent hostname. Get each server's
+**Web certificate SPKI (SHA-256)** from its Certificates page or installer
+summary over a trusted channel. Give each server a distinct Web key.
+Use the usual `CA` or `CAFINGERPRINT` property when the Web certificates
+need a configured trust anchor.
+
+The following values are synthetic. Replace both with your own approved
+64-character lowercase hexadecimal fingerprints.
+
+```powershell
+$pins = 'aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa,bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb'
+msiexec /i fog-agent-1.2.3-x64.msi /qn SERVER=https://fog.example.org/fog "PROFILESPKIS=$pins" /l*v C:\fog-agent-install.log
+```
+
+Setup rejects the whole list if any entry is invalid, reports the bad entry
+and prints the resulting approvals on success. A repeated fingerprint has
+the same effect as one entry. A provided list adds approvals while
+preserving each server's existing credential. Omitting `PROFILESPKIS` on
+upgrade keeps the mode and approval set.
+
+The agent still validates the HTTPS chain, hostname and Web SPKI. Each
+server applies its own enrollment policy. Leave `TOKEN` empty in profile
+mode. For an already enrolled single-server agent, stop the service and run
+`fog-agent profiles enable --spki <verified-web-spki>` against its existing
+server before provisioning more pins.
 
 ## What the installer does, in order
 
