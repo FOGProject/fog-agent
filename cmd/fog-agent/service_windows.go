@@ -257,8 +257,12 @@ func cmdService(args []string) error {
 func serviceInstall(args []string) error {
 	fs := flag.NewFlagSet("service install", flag.ContinueOnError)
 	f := addCommonFlags(fs)
+	pins := addProfileSetupFlag(fs)
 	if err := fs.Parse(args); err != nil {
 		return err
+	}
+	if *pins != "" && fs.NArg() != 0 {
+		return errors.New("unexpected service install argument")
 	}
 	m, err := mgr.Connect()
 	if err != nil {
@@ -269,14 +273,11 @@ func serviceInstall(args []string) error {
 		s.Close()
 		return errors.New("the service is already installed; `service uninstall` first")
 	}
-	if err := settleDir(*f.dir, *f.server != "", &sayer{}); err != nil {
-		return err
-	}
 	// The state directory and the first enrollment attempt are the same
 	// work the MSI does through `setup`; only the service registration
 	// below is particular to a hand install.
 	out := &sayer{}
-	if _, err := prepareState(f, out); err != nil {
+	if err := prepareSetupState(f, *pins, out); err != nil {
 		return err
 	}
 	if err := postSetup(); err != nil {

@@ -101,6 +101,25 @@ fog-agent run --server https://fog.example.org/fog --ca /path/to/ca.cert.pem
 The state directory is `/var/lib/fog-agent` on Linux and
 `/Library/Application Support/fog-agent` on macOS.
 
+For several independent servers on the same name, provision their approved
+Web SPKIs with `setup` before starting the systemd or launchd unit. Replace
+these synthetic fingerprints with values obtained from each server over a
+trusted channel:
+
+```sh
+pins=aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa,bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb
+sudo fog-agent setup --server https://fog.example.org/fog --profile-spkis "$pins"
+```
+
+Pass `--ca FILE` if the server certificates need an explicit trust bundle.
+Start the unit with `fog-agent run` using the same state directory. Stop the
+unit before adding approvals to an existing installation: on Linux and macOS
+setup cannot see whether it runs. For an enrolled
+single-server agent, first bind the existing credential with
+`fog-agent profiles enable --spki <verified-web-spki>`. See the
+[Windows setup guide](docs/install-windows.md#provision-credential-profiles-in-a-silent-install)
+for the shared requirements and MSI example.
+
 ## Commands
 
 | Command | What it does |

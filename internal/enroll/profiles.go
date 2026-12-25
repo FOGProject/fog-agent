@@ -11,6 +11,7 @@ import (
 	"net/url"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"time"
 
@@ -71,6 +72,21 @@ func checkSPKI(want string) func(tls.ConnectionState) error {
 func validSPKI(pin string) bool {
 	raw, err := hex.DecodeString(pin)
 	return err == nil && len(raw) == sha256.Size && pin == strings.ToLower(pin)
+}
+
+// ParseProfileSPKIs validates the entire installer list before it can be used
+// to change state. Fingerprints use the same format as profiles allow.
+func ParseProfileSPKIs(list string) ([]string, error) {
+	pins := strings.Split(list, ",")
+	for i, entry := range pins {
+		pin := strings.Trim(entry, " \t")
+		if !validSPKI(pin) {
+			return nil, fmt.Errorf("invalid Web SPKI at entry %d (%q): want 64 lowercase hexadecimal characters", i+1, entry)
+		}
+		pins[i] = pin
+	}
+	slices.Sort(pins)
+	return slices.Compact(pins), nil
 }
 
 // Profiles returns the explicitly bound legacy SPKI (if any) and whether
@@ -152,11 +168,83 @@ func (st *State) AllowProfile(ctx context.Context, pin string) error {
 	if pin == legacy {
 		return nil
 	}
+	return st.recordProfileApproval(pin)
+}
+
+func (st *State) recordProfileApproval(pin string) error {
 	dir := filepath.Join(st.Dir, "profiles", pin)
 	if err := os.MkdirAll(dir, 0700); err != nil {
 		return err
 	}
 	return writeFile(filepath.Join(dir, "approved"), []byte(pin+"\n"), 0600)
+}
+
+func (st *State) hasProfileApproval(pin string) (bool, error) {
+	approval, err := os.ReadFile(filepath.Join(st.Dir, "profiles", pin, "approved"))
+	if errors.Is(err, os.ErrNotExist) {
+		return false, nil
+	}
+	return strings.TrimSpace(string(approval)) == pin, err
+}
+
+// ProvisionProfiles adds explicit installer approvals using the same markers
+// as AllowProfile. The first activation is published only after those writes.
+// The caller must stop the agent and settle ordinary HTTPS trust first.
+func (st *State) ProvisionProfiles(pins []string) ([]string, error) {
+	if len(pins) == 0 {
+		return nil, errors.New("provide at least one approved Web SPKI")
+	}
+	for _, pin := range pins {
+		if !validSPKI(pin) {
+			return nil, fmt.Errorf("invalid Web SPKI %q", pin)
+		}
+	}
+	legacy, enabled, err := st.Profiles()
+	if err != nil {
+		return nil, err
+	}
+	if !enabled && (len(st.Cert) > 0 || st.Config.HostID != 0) {
+		return nil, errors.New("stop the agent and run fog-agent profiles enable --spki <verified-web-spki> before provisioning an enrolled agent")
+	}
+
+	// Plan the additions before writing and report existing effective
+	// approvals too, including a bound legacy credential.
+	var approved []string
+	if legacy != "" {
+		approved = append(approved, legacy)
+	}
+	entries, err := os.ReadDir(filepath.Join(st.Dir, "profiles"))
+	if err != nil && !errors.Is(err, os.ErrNotExist) {
+		return nil, err
+	}
+	for _, entry := range entries {
+		if !entry.IsDir() || !validSPKI(entry.Name()) {
+			continue
+		}
+		exists, err := st.hasProfileApproval(entry.Name())
+		if err != nil {
+			return nil, err
+		}
+		if exists {
+			approved = append(approved, entry.Name())
+		}
+	}
+	for _, pin := range pins {
+		if slices.Contains(approved, pin) {
+			continue
+		}
+		if err := st.recordProfileApproval(pin); err != nil {
+			return nil, err
+		}
+		approved = append(approved, pin)
+	}
+	if !enabled {
+		if err := st.EnableProfiles(context.Background(), ""); err != nil {
+			return nil, err
+		}
+	}
+	slices.Sort(approved)
+	return slices.Compact(approved), nil
 }
 
 // OpenProfile opens a particular previously approved server. Profile-local
@@ -175,14 +263,14 @@ func (st *State) OpenProfile(pin string, live identity.Host) (*State, error) {
 		st.profileSPKI = pin
 		return st, nil
 	}
-	dir := filepath.Join(st.Dir, "profiles", pin)
-	approval, err := os.ReadFile(filepath.Join(dir, "approved"))
-	if errors.Is(err, os.ErrNotExist) || (err == nil && strings.TrimSpace(string(approval)) != pin) {
-		return nil, ErrProfileNotApproved
-	}
+	approved, err := st.hasProfileApproval(pin)
 	if err != nil {
 		return nil, err
 	}
+	if !approved {
+		return nil, ErrProfileNotApproved
+	}
+	dir := filepath.Join(st.Dir, "profiles", pin)
 	profile, err := Load(dir)
 	if err != nil {
 		return nil, err

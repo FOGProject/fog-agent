@@ -99,11 +99,29 @@ def main(msi):
     # action it does nothing at all and reports nothing, which is how a
     # button that was supposed to run AppSearch shipped and looked, from the
     # outside, exactly like a server that published no certificate.
-    custom = {r[0] for r in table(msi, "CustomAction")}
+    actions = {r[0]: r for r in table(msi, "CustomAction")}
+    custom = actions.keys()
     for r in table(msi, "ControlEvent"):
         if r[2] == "DoAction" and r[3] not in custom:
             bad.append(f"ControlEvent {r[0]}.{r[1]} DoAction names {r[3]}, which is not a custom action "
                        f"(DoAction cannot run standard actions, and fails silently)")
+
+    props = {r[0]: r[1] for r in table(msi, "Property")}
+    if "PROFILESPKIS" not in props.get("SecureCustomProperties", "").split(";"):
+        bad.append("PROFILESPKIS is missing from SecureCustomProperties")
+    setup = actions.get("Setup")
+    if not setup or '"--profile-spkis=[ProfileSPKIArgument]"' not in setup[3]:
+        bad.append("Setup does not forward the quoted Web SPKI list")
+    quote = actions.get("QuoteProfileSPKIs")
+    if not quote or quote[2:4] != ["QuoteProfileSPKIsJs", "QuoteProfileSPKIs"]:
+        bad.append("Web SPKI argument quoting custom action is missing")
+    sequence = {r[0]: r[1:] for r in table(msi, "InstallExecuteSequence")}
+    if sequence.keys() >= {"QuoteProfileSPKIs", "InstallInitialize", "StopServices", "Setup", "StartServices"}:
+        if not (int(sequence["QuoteProfileSPKIs"][1]) < int(sequence["InstallInitialize"][1])
+                < int(sequence["StopServices"][1]) < int(sequence["Setup"][1]) < int(sequence["StartServices"][1])):
+            bad.append("Web SPKI quoting must run before InstallInitialize, and Setup between StopServices and StartServices")
+    else:
+        bad.append("Web SPKI setup actions are missing from InstallExecuteSequence")
 
     # Windows Installer walks Control_First and follows Control_Next, and
     # refuses the dialog with error 2834 unless that walk visits every

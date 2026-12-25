@@ -105,6 +105,7 @@ msiexec /i fog-agent-1.2.3-x64.msi /qn SERVER=https://fog.example.org/fog TOKEN=
 | `CAFINGERPRINT` | SHA-256 of the certificate the server publishes, for a server on FOG's own certificates. The agent fetches that certificate itself and refuses anything whose fingerprint is not this one. Colons, spaces and case do not matter. Given for a server on a machine-trusted certificate, the install fails rather than ignore it |
 | `CA` | path to a saved CA certificate to pin, PEM or DER, instead of asking the server. It is for a CA the machine does not trust |
 | `TOKEN` | enrollment token minted by an admin. Optional: without one the host is pending until an admin approves it in Host Management |
+| `PROFILESPKIS` | optional comma-separated list of approved Web SPKIs for credential profiles |
 | `WEBADDRESS`, `WEBROOT` | the legacy client's names, honored when `SERVER` is absent: `SERVER` becomes `https://WEBADDRESS` + `WEBROOT` |
 
 A silent install for a server on FOG's own certificates, with no `CA` and no
@@ -127,6 +128,50 @@ ends. To wait for it and read its exit code, run it through `Start-Process`:
 
 `0` is success. `3010` is success that needs a reboot.
 
+### Provision credential profiles in a silent install
+
+Pass `PROFILESPKIS` to approve the Web certificate keys of independent
+FOG servers that serve the same agent hostname. Get each server's
+**Web certificate SPKI (SHA-256)** from its Certificates page or installer
+summary over a trusted channel. Give each server a distinct Web key.
+Use the usual `CA` or `CAFINGERPRINT` property when the Web certificates
+need a configured trust anchor.
+
+The following values are synthetic. Replace both with your own approved
+64-character lowercase hexadecimal fingerprints.
+
+```powershell
+$pins = 'aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa,bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb'
+msiexec /i fog-agent-1.2.3-x64.msi /qn SERVER=https://fog.example.org/fog "PROFILESPKIS=$pins" /l*v C:\fog-agent-install.log
+```
+
+Setup rejects the whole list if any entry is invalid, reports the bad entry
+and prints the resulting approvals on success. A repeated fingerprint has
+the same effect as one entry. A provided list adds approvals while
+preserving each server's existing credential. Omitting `PROFILESPKIS` on
+upgrade keeps the mode and approval set.
+
+The agent still validates the HTTPS chain, hostname and Web SPKI. Each
+server applies its own enrollment policy. Leave `TOKEN` empty in profile
+mode. For an already enrolled single-server agent, stop the service and run
+`fog-agent profiles enable --spki <verified-web-spki>` against its existing
+server before provisioning more pins. If that agent is older than the
+`profiles` command, upgrade it without `PROFILESPKIS` first.
+
+An installed agent takes more approvals from an upgrade to a newer MSI with
+`PROFILESPKIS`, or from an administrator prompt as below. A repair or a
+reinstall of the same MSI with `PROFILESPKIS` stops with an error, because
+a user without administrator rights can start a repair.
+
+```powershell
+Stop-Service fog-agent
+& "$env:ProgramFiles\FOG\fog-agent.exe" setup --profile-spkis $pins
+Start-Service fog-agent
+```
+
+A computer that still waits for approval sends a new request when the
+list turns credential profiles on. Approve the new one in Host Management.
+
 ## What the installer does, in order
 
 - removes the legacy client ("FOG Service", fog-client 0.x) if it is
@@ -139,7 +184,8 @@ ends. To wait for it and read its exit code, run it through `Start-Process`:
 - puts `fog-agent.exe` in `%ProgramFiles%\FOG`
 - runs `fog-agent setup` as SYSTEM, which settles the server URL and what
   to trust in `%ProgramFiles%\FOG\agent`, which only SYSTEM and
-  Administrators can open, and makes the first enrollment request. Where a
+  Administrators can open, and makes the first enrollment request (with
+  credential profiles, the service makes it). Where a
   fingerprint was confirmed rather than a file given, this step fetches the certificate again itself and refuses anything that does
   not match: the wizard runs unelevated and hands across the fingerprint
   only, never the certificate. For a certificate the computer already
@@ -203,6 +249,8 @@ From an administrator prompt:
 ```
 fog-agent.exe service install --server https://fog.example.org/fog [--token T]
 ```
+
+For credential profiles, pass `--profile-spkis` in place of `--token`.
 
 Run it with no flags and it asks the same questions the wizard asks, so this
 works too:
