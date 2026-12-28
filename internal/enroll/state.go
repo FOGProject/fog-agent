@@ -53,6 +53,11 @@ type Config struct {
 	// first attempt, when the server did not answer at install time.
 	// Cleared once a certificate is issued.
 	PendingToken string `json:"pending_token,omitempty"`
+	// PlainRequest is true while the server holds this key's request without
+	// the directory identity feature. The key cannot get the feature later,
+	// so the agent repeats the request without it until it has the
+	// certificate. A new key resets it with the rest.
+	PlainRequest bool `json:"plain_request,omitempty"`
 
 	AppliedRevision string `json:"applied_revision,omitempty"`
 	// AppliedWith is the capability list of the build that applied it; a

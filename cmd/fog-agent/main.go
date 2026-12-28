@@ -344,7 +344,7 @@ func enrollRequest(st *enroll.State, token string, out *sayer) (enroll.Request, 
 	}
 	hostname, _ := os.Hostname()
 	var features []string
-	if directoryOn {
+	if directoryOn && !st.Config.PlainRequest {
 		features = []string{enroll.DirectoryJoinTargetFeature}
 	}
 	return enroll.Request{
@@ -407,6 +407,7 @@ func enrollLoop(ctx context.Context, st *enroll.State, client *enroll.Client, re
 		case resp.Status == enroll.StatusIssued:
 			// The token, if one was kept for this attempt, is spent.
 			st.Config.PendingToken = ""
+			st.Config.PlainRequest = false
 			if err := st.SaveIssued([]byte(resp.CertificatePEM), resp.HostID); err != nil {
 				return nil, err
 			}
@@ -417,6 +418,17 @@ func enrollLoop(ctx context.Context, st *enroll.State, client *enroll.Client, re
 			return resp, nil
 		case resp.Status == enroll.StatusPending:
 			out.say(fmt.Sprintf("pending approval on the server (%s); waiting", resp.Reason))
+			// An approval belongs to this key, and the server refuses this key
+			// with the feature. So a restart must not add it (#110). A conflict
+			// is the exception: only a new key with the feature solves it
+			// (forum 18319).
+			plain := directoryCapable && len(req.Features) == 0 && resp.Reason != enroll.ReasonIdentityConflict
+			if plain != st.Config.PlainRequest {
+				st.Config.PlainRequest = plain
+				if err := st.SaveConfig(); err != nil {
+					return nil, err
+				}
+			}
 			if resp.RetryAfter > 0 {
 				wait = time.Duration(resp.RetryAfter) * time.Second
 			}
@@ -435,12 +447,16 @@ func enrollLoop(ctx context.Context, st *enroll.State, client *enroll.Client, re
 			return nil, ctx.Err()
 		case <-time.After(wait):
 		}
-		if errors.Is(err, enroll.ErrDirectoryFeatureRequired) && directoryCapable && !directoryOn {
-			var e error
-			if directoryOn, directoryRetry, e = prepareDirectoryIdentity(ctx, st, client, retryOut); e != nil {
-				return nil, e
+		if errors.Is(err, enroll.ErrDirectoryFeatureRequired) && directoryCapable && len(req.Features) == 0 {
+			st.Config.PlainRequest = false
+			if !directoryOn {
+				var e error
+				if directoryOn, directoryRetry, e = prepareDirectoryIdentity(ctx, st, client, retryOut); e != nil {
+					return nil, e
+				}
 			}
 			if directoryOn {
+				var e error
 				if req, e = enrollRequest(st, req.Token, out); e != nil {
 					return nil, e
 				}
