@@ -36,7 +36,10 @@ sleeping until the earlier of the next poll and the next firing. A firing
 is a forced reason to the reboot coordinator, mode `shutdown` or `reboot`,
 so the grace countdown for logged-in users applies exactly as for a task.
 The minute last fired is persisted, so a machine that comes back within the
-same minute does not fire it twice.
+same minute does not fire it twice. A schedule that comes due while the agent
+runs software or snapins fires when that pass ends, at most two hours late.
+Past two hours it is skipped, so a laptop that slept during a pass does not
+shut down the next morning.
 
 **On-demand is a task that rides the desired state.** An admin's click
 inserts the row, the revision moves, the agent fetches the state on its
