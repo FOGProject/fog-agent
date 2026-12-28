@@ -901,7 +901,7 @@ func runAgentSession(ctx context.Context, f commonFlags, once *bool, st *enroll.
 		}
 		// Sleep until the poll is due or a power schedule fires,
 		// whichever is first; a firing runs the coordinator right away.
-		if fired, err := waitOrFire(ctx, st, client, wait, watch, out); err != nil {
+		if fired, err := waitOrFire(ctx, st, client, now, wait, watch, out); err != nil {
 			return err
 		} else if fired {
 			continue
@@ -909,17 +909,38 @@ func runAgentSession(ctx context.Context, f commonFlags, once *bool, st *enroll.
 	}
 }
 
+// maxLateFiring is how late a power schedule may still fire. A pass that
+// installs software can run for a long time. A laptop that sleeps during a
+// pass and wakes the next morning must not shut down for the night before.
+const maxLateFiring = 2 * time.Hour
+
+// firingAfter is the time after which a schedule's next firing counts. It is
+// the start of this poll, not now: a schedule that came due while the pass
+// ran software or snapins fires late instead of not at all. The schedules
+// are never newer than the poll, so an older minute than that stays skipped.
+// Wall clock on purpose (Round(0)): the monotonic clock can stop in sleep.
+func firingAfter(polled, now, fired time.Time) time.Time {
+	after := polled.Round(0)
+	now = now.Round(0)
+	if after.After(now) {
+		after = now
+	}
+	if oldest := now.Add(-maxLateFiring); after.Before(oldest) {
+		after = oldest
+	}
+	if fired.After(after) {
+		after = fired
+	}
+	return after
+}
+
 // waitOrFire sleeps for wait unless a power schedule is due sooner, in
 // which case it records the firing, hands the coordinator a forced
 // reason and runs it, and reports true so the loop polls again at once
 // (a shutdown that went through never returns here).
-func waitOrFire(ctx context.Context, st *enroll.State, client *enroll.Client, wait time.Duration, watch *sessionWatcher, out *sayer) (bool, error) {
+func waitOrFire(ctx context.Context, st *enroll.State, client *enroll.Client, polled time.Time, wait time.Duration, watch *sessionWatcher, out *sayer) (bool, error) {
 	now := time.Now()
-	after := now
-	if st.Config.PowerFired.After(after) {
-		after = st.Config.PowerFired
-	}
-	next, sched, ok := power.Next(st.Config.PowerSchedules, after)
+	next, sched, ok := power.Next(st.Config.PowerSchedules, firingAfter(polled, now, st.Config.PowerFired))
 	if !ok || next.Sub(now) >= wait {
 		if err := sleepSampling(ctx, st, watch, wait, out); err != nil {
 			return false, err
