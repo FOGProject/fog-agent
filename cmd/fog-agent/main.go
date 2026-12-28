@@ -355,15 +355,33 @@ func enrollRequest(st *enroll.State, token string, out *sayer) (enroll.Request, 
 	}, nil
 }
 
-// enrollLoop repeats the same request until the server issues, and keeps
+// enrollRetry is the wait between two enrollment requests. A variable only
+// so a test can shorten it.
+var enrollRetry = 5 * time.Minute
+
+// directoryCapable says whether this platform has the directory feature. A
+// variable only so a test can run off Windows.
+var directoryCapable = runtime.GOOS == "windows"
+
+// enrollLoop repeats the request until the server issues, and keeps
 // repeating on a slower cadence when denied so a later approval is still
 // reachable. With once set it returns after a single exchange, issued or
 // not, and the caller prints the answer.
+//
+// The request stays the same, except when the server says that it leaves the
+// directory feature out. A service often starts before the network is up. Its
+// feature check fails, so its request has no feature. If setup already sent
+// one with it, the server refuses every repeat, and the computer never
+// collects its certificate (fogproject#4168). No other error asks again: the
+// server may hold this key's request without the feature, and then a request
+// with it costs the key and its approval.
 func enrollLoop(ctx context.Context, st *enroll.State, client *enroll.Client, req enroll.Request, once bool, out *sayer) (*enroll.Response, error) {
 	rotated := false
+	// Its own memory of the last line, so a down server logs it once.
+	retryOut := &sayer{}
 	for {
 		resp, err := client.Enroll(ctx, req)
-		wait := 5 * time.Minute
+		wait := enrollRetry
 		switch {
 		case errors.Is(err, enroll.ErrUpgradeRequiresNewKey) && !rotated:
 			// The server holds this key's request without the directory
@@ -416,6 +434,18 @@ func enrollLoop(ctx context.Context, st *enroll.State, client *enroll.Client, re
 		case <-ctx.Done():
 			return nil, ctx.Err()
 		case <-time.After(wait):
+		}
+		if errors.Is(err, enroll.ErrDirectoryFeatureRequired) && directoryCapable && !directoryOn {
+			var e error
+			if directoryOn, directoryRetry, e = prepareDirectoryIdentity(ctx, st, client, retryOut); e != nil {
+				return nil, e
+			}
+			if directoryOn {
+				if req, e = enrollRequest(st, req.Token, out); e != nil {
+					return nil, e
+				}
+				out.say("enroll: the server offers the directory identity feature; enrolling with it")
+			}
 		}
 	}
 }
