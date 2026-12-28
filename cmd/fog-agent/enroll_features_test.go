@@ -32,6 +32,9 @@ func TestEnrollLoopAsksForTheFeaturesAgain(t *testing.T) {
 		// holds is true when the server holds this key's request with the
 		// feature, and so refuses a request without it.
 		holds bool
+		// on is true when the feature is on, but the saved state says that the
+		// server holds the request without it.
+		on bool
 		// down is how many feature checks fail first.
 		down int
 		// broken answers this enrollment (counted from 1) with a 500.
@@ -46,6 +49,8 @@ func TestEnrollLoopAsksForTheFeaturesAgain(t *testing.T) {
 			want: []string{"without", "check", "without", "check", "without", "check", "with"}},
 		{name: "the check at the start said no", capable: true, holds: true,
 			want: []string{"without", "check", "with"}},
+		{name: "the saved state is wrong", on: true, capable: true, holds: true,
+			want: []string{"without", "with"}},
 		{name: "the server accepted the request without it", retry: true, capable: true,
 			want: []string{"without", "without", "without"}},
 		// The server holds the key without the feature. Asking again would
@@ -63,7 +68,7 @@ func TestEnrollLoopAsksForTheFeaturesAgain(t *testing.T) {
 			t.Cleanup(func() {
 				directoryOn, directoryRetry, directoryCapable, enrollRetry = oldOn, oldRetry, oldCapable, oldWait
 			})
-			directoryOn, directoryRetry, directoryCapable, enrollRetry = false, tc.retry, tc.capable, time.Millisecond
+			directoryOn, directoryRetry, directoryCapable, enrollRetry = tc.on, tc.retry, tc.capable, time.Millisecond
 
 			ctx, cancel := context.WithCancel(context.Background())
 			defer cancel()
@@ -129,6 +134,14 @@ func TestEnrollLoopAsksForTheFeaturesAgain(t *testing.T) {
 			if err := st.SaveCA(pem.EncodeToMemory(&pem.Block{Type: "CERTIFICATE", Bytes: srv.Certificate().Raw})); err != nil {
 				t.Fatal(err)
 			}
+			// The key first: a new key resets the saved state.
+			if _, err := st.EnsureKey(readIdentity()); err != nil {
+				t.Fatal(err)
+			}
+			st.Config.PlainRequest = tc.on
+			if err := st.SaveConfig(); err != nil {
+				t.Fatal(err)
+			}
 			req, err := enrollRequest(st, "token", &sayer{})
 			if err != nil {
 				t.Fatal(err)
@@ -141,6 +154,15 @@ func TestEnrollLoopAsksForTheFeaturesAgain(t *testing.T) {
 				t.Fatalf("enrollLoop() error = %v, want it to run until the test stops it", err)
 			}
 			srv.Close()
+			if tc.on {
+				saved, err := enroll.Load(st.Dir)
+				if err != nil {
+					t.Fatal(err)
+				}
+				if saved.Config.PlainRequest {
+					t.Error("PlainRequest is still set on disk after the server refused it")
+				}
+			}
 			if !reflect.DeepEqual(got, tc.want) {
 				t.Errorf("requests = %v, want %v", got, tc.want)
 			}

@@ -809,6 +809,14 @@ const (
 	OutcomeRebootRerun = "reboot_rerun"
 )
 
+// Two of the pending reasons. ReasonIdentityConflict: the identity names more
+// than one host. ReasonNoMAC: the request named no MAC, so it has no host and
+// cannot be approved.
+const (
+	ReasonIdentityConflict = "identity-conflict"
+	ReasonNoMAC            = "no-mac"
+)
+
 // Enroll sends one request and decodes the reply. Non-JSON or unexpected
 // HTTP statuses are errors; the four protocol statuses are returned as data
 // so the caller decides what to do with each.
@@ -834,7 +842,7 @@ func (c *Client) Enroll(ctx context.Context, req Request) (*Response, error) {
 	}
 	var out Response
 	if err := json.Unmarshal(raw, &out); err != nil {
-		return nil, fmt.Errorf("enroll: HTTP %d, body is not JSON: %.200s", resp.StatusCode, raw)
+		return nil, fmt.Errorf("HTTP %d, body is not JSON: %.200s", resp.StatusCode, raw)
 	}
 	switch {
 	case resp.StatusCode == 200 && out.Status == StatusIssued,
@@ -847,5 +855,5 @@ func (c *Client) Enroll(ctx context.Context, req Request) (*Response, error) {
 	case resp.StatusCode == 409 && out.Reason == reasonDirectoryFeatureRequired:
 		return nil, ErrDirectoryFeatureRequired
 	}
-	return nil, fmt.Errorf("enroll: HTTP %d with status %q (%s)", resp.StatusCode, out.Status, out.Reason)
+	return nil, fmt.Errorf("HTTP %d with status %q (%s)", resp.StatusCode, out.Status, out.Reason)
 }
