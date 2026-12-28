@@ -134,6 +134,10 @@ func TestEnrollLoopAsksForTheFeaturesAgain(t *testing.T) {
 			if err := st.SaveCA(pem.EncodeToMemory(&pem.Block{Type: "CERTIFICATE", Bytes: srv.Certificate().Raw})); err != nil {
 				t.Fatal(err)
 			}
+			// The key first: a new key resets the saved state.
+			if _, err := st.EnsureKey(readIdentity()); err != nil {
+				t.Fatal(err)
+			}
 			st.Config.PlainRequest = tc.on
 			req, err := enrollRequest(st, "token", &sayer{})
 			if err != nil {
