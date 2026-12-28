@@ -419,10 +419,12 @@ func enrollLoop(ctx context.Context, st *enroll.State, client *enroll.Client, re
 		case resp.Status == enroll.StatusPending:
 			out.say(fmt.Sprintf("pending approval on the server (%s); waiting", resp.Reason))
 			// An approval belongs to this key, and the server refuses this key
-			// with the feature. So a restart must not add it (#110). A conflict
-			// is the exception: only a new key with the feature solves it
-			// (forum 18319).
-			plain := directoryCapable && len(req.Features) == 0 && resp.Reason != enroll.ReasonIdentityConflict
+			// with the feature. So a restart must not add it (#110). Two
+			// reasons are the exception, because the server never looks for
+			// the host of such a row again: a conflict (forum 18319), and a
+			// request that named no MAC. Only a new key gets a new answer.
+			plain := directoryCapable && len(req.Features) == 0 &&
+				resp.Reason != enroll.ReasonIdentityConflict && resp.Reason != enroll.ReasonNoMAC
 			if plain != st.Config.PlainRequest {
 				st.Config.PlainRequest = plain
 				if err := st.SaveConfig(); err != nil {
@@ -448,7 +450,12 @@ func enrollLoop(ctx context.Context, st *enroll.State, client *enroll.Client, re
 		case <-time.After(wait):
 		}
 		if errors.Is(err, enroll.ErrDirectoryFeatureRequired) && directoryCapable && len(req.Features) == 0 {
-			st.Config.PlainRequest = false
+			if st.Config.PlainRequest {
+				st.Config.PlainRequest = false
+				if err := st.SaveConfig(); err != nil {
+					return nil, err
+				}
+			}
 			if !directoryOn {
 				var e error
 				if directoryOn, directoryRetry, e = prepareDirectoryIdentity(ctx, st, client, retryOut); e != nil {

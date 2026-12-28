@@ -809,9 +809,13 @@ const (
 	OutcomeRebootRerun = "reboot_rerun"
 )
 
-// ReasonIdentityConflict is the pending reason for an identity that names
-// more than one host.
-const ReasonIdentityConflict = "identity-conflict"
+// Two of the pending reasons. ReasonIdentityConflict: the identity names more
+// than one host. ReasonNoMAC: the request named no MAC, so it has no host and
+// cannot be approved.
+const (
+	ReasonIdentityConflict = "identity-conflict"
+	ReasonNoMAC            = "no-mac"
+)
 
 // Enroll sends one request and decodes the reply. Non-JSON or unexpected
 // HTTP statuses are errors; the four protocol statuses are returned as data

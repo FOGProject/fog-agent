@@ -139,6 +139,9 @@ func TestEnrollLoopAsksForTheFeaturesAgain(t *testing.T) {
 				t.Fatal(err)
 			}
 			st.Config.PlainRequest = tc.on
+			if err := st.SaveConfig(); err != nil {
+				t.Fatal(err)
+			}
 			req, err := enrollRequest(st, "token", &sayer{})
 			if err != nil {
 				t.Fatal(err)
@@ -151,6 +154,15 @@ func TestEnrollLoopAsksForTheFeaturesAgain(t *testing.T) {
 				t.Fatalf("enrollLoop() error = %v, want it to run until the test stops it", err)
 			}
 			srv.Close()
+			if tc.on {
+				saved, err := enroll.Load(st.Dir)
+				if err != nil {
+					t.Fatal(err)
+				}
+				if saved.Config.PlainRequest {
+					t.Error("PlainRequest is still set on disk after the server refused it")
+				}
+			}
 			if !reflect.DeepEqual(got, tc.want) {
 				t.Errorf("requests = %v, want %v", got, tc.want)
 			}

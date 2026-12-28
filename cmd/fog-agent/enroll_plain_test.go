@@ -27,8 +27,10 @@ func TestARestartKeepsTheRequestTheServerHolds(t *testing.T) {
 	}{
 		{name: "accepted without the feature", reason: "unknown-host"},
 		{name: "accepted with the feature", reason: "unknown-host", first: true, want: true},
-		// Forum 18319: only a new key with the feature solves a conflict.
+		// The server never looks for the host of these again, so the agent
+		// asks with the feature, and gets a new key (forum 18319).
 		{name: "a conflict", reason: "identity-conflict", want: true},
+		{name: "a request without a MAC", reason: "no-mac", want: true},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			stubIdentity(t, machine("laptop"))
