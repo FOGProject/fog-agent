@@ -368,13 +368,13 @@ var directoryCapable = runtime.GOOS == "windows"
 // reachable. With once set it returns after a single exchange, issued or
 // not, and the caller prints the answer.
 //
-// The request stays the same, except that the features are asked again after
-// a request that failed. A service often starts before the network is up. Its
-// feature check fails, so its request leaves the directory feature out. If
-// setup already sent one with it, the server refuses every repeat, and the
-// computer never collects its certificate (fogproject#4168). A server that
-// accepted the request holds it without the feature, and this key cannot get
-// the feature later, so then nothing is asked.
+// The request stays the same, except when the server says that it leaves the
+// directory feature out. A service often starts before the network is up. Its
+// feature check fails, so its request has no feature. If setup already sent
+// one with it, the server refuses every repeat, and the computer never
+// collects its certificate (fogproject#4168). No other error asks again: the
+// server may hold this key's request without the feature, and then a request
+// with it costs the key and its approval.
 func enrollLoop(ctx context.Context, st *enroll.State, client *enroll.Client, req enroll.Request, once bool, out *sayer) (*enroll.Response, error) {
 	rotated := false
 	// Its own memory of the last line, so a down server logs it once.
@@ -435,12 +435,7 @@ func enrollLoop(ctx context.Context, st *enroll.State, client *enroll.Client, re
 			return nil, ctx.Err()
 		case <-time.After(wait):
 		}
-		if errors.Is(err, enroll.ErrDirectoryFeatureRequired) && directoryCapable {
-			// The server holds this request with the feature, so it does
-			// offer it, whatever the last check said.
-			directoryRetry = true
-		}
-		if err != nil && !directoryOn && directoryRetry {
+		if errors.Is(err, enroll.ErrDirectoryFeatureRequired) && directoryCapable && !directoryOn {
 			var e error
 			if directoryOn, directoryRetry, e = prepareDirectoryIdentity(ctx, st, client, retryOut); e != nil {
 				return nil, e

@@ -34,6 +34,8 @@ func TestEnrollLoopAsksForTheFeaturesAgain(t *testing.T) {
 		holds bool
 		// down is how many feature checks fail first.
 		down int
+		// broken answers this enrollment (counted from 1) with a 500.
+		broken int
 		// want is one entry for each request of the loop: a feature check,
 		// or an enrollment with or without the feature.
 		want []string
@@ -45,6 +47,12 @@ func TestEnrollLoopAsksForTheFeaturesAgain(t *testing.T) {
 		{name: "the check at the start said no", capable: true, holds: true,
 			want: []string{"without", "check", "with"}},
 		{name: "the server accepted the request without it", retry: true, capable: true,
+			want: []string{"without", "without", "without"}},
+		// The server holds the key without the feature. Asking again would
+		// send the feature with that key, and the server then wants a new one.
+		{name: "a server error after the request was accepted", retry: true, capable: true, broken: 2,
+			want: []string{"without", "without", "without"}},
+		{name: "a server error on the first request", retry: true, capable: true, broken: 1,
 			want: []string{"without", "without", "without"}},
 		{name: "a platform without the feature", holds: true,
 			want: []string{"without", "without", "without"}},
@@ -61,7 +69,7 @@ func TestEnrollLoopAsksForTheFeaturesAgain(t *testing.T) {
 			defer cancel()
 			var got []string
 			keys := map[string]bool{}
-			down := tc.down
+			down, enrolls := tc.down, 0
 			srv := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 				if len(got) == len(tc.want) {
 					return
@@ -92,6 +100,7 @@ func TestEnrollLoopAsksForTheFeaturesAgain(t *testing.T) {
 				if req.Token != "token" {
 					t.Errorf("token = %q, want it on every request", req.Token)
 				}
+				enrolls++
 				if len(req.Features) > 0 {
 					got = append(got, "with")
 				} else {
@@ -101,6 +110,11 @@ func TestEnrollLoopAsksForTheFeaturesAgain(t *testing.T) {
 						_, _ = io.WriteString(w, `{"status":"error","reason":"enrollment_directory_target_feature_required"}`)
 						return
 					}
+				}
+				if enrolls == tc.broken {
+					w.WriteHeader(http.StatusInternalServerError)
+					_, _ = io.WriteString(w, `{"status":"error"}`)
+					return
 				}
 				w.WriteHeader(http.StatusAccepted)
 				_, _ = io.WriteString(w, `{"status":"pending","reason":"unknown-host"}`)
