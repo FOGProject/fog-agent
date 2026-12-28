@@ -79,6 +79,9 @@ const (
 	// was first sent without the directory identity feature and now
 	// declares it (MachineIdentity::enrollmentGate()).
 	reasonUpgradeRequiresNewKey = "enrollment_upgrade_requires_new_key"
+	// reasonDirectoryFeatureRequired is the opposite: the server holds this
+	// key's request with the feature, and this request left it out.
+	reasonDirectoryFeatureRequired = "enrollment_directory_target_feature_required"
 )
 
 // Client talks to the agent API. It trusts only the CA bundle it was
@@ -115,6 +118,10 @@ var ErrCertificateUnknown = errors.New("server does not recognize this agent's c
 // that was sent without the directory identity feature. The server never
 // lets that key acquire the feature, so the agent needs a new key.
 var ErrUpgradeRequiresNewKey = errors.New("the server holds this key's request without the directory identity feature; a new key is needed")
+
+// ErrDirectoryFeatureRequired means the server holds this key's request with
+// the directory identity feature, and this request did not declare it.
+var ErrDirectoryFeatureRequired = errors.New("the server holds this computer's request with the directory identity feature, and this request left it out")
 
 // unauthorizedReason is the 401 body the server sends (Route::$agentAuthReason).
 type unauthorizedReason struct {
@@ -837,6 +844,8 @@ func (c *Client) Enroll(ctx context.Context, req Request) (*Response, error) {
 		return &out, nil
 	case resp.StatusCode == 409 && out.Reason == reasonUpgradeRequiresNewKey:
 		return nil, ErrUpgradeRequiresNewKey
+	case resp.StatusCode == 409 && out.Reason == reasonDirectoryFeatureRequired:
+		return nil, ErrDirectoryFeatureRequired
 	}
-	return nil, fmt.Errorf("enroll: HTTP %d with status %q", resp.StatusCode, out.Status)
+	return nil, fmt.Errorf("enroll: HTTP %d with status %q (%s)", resp.StatusCode, out.Status, out.Reason)
 }
