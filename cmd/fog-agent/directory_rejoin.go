@@ -125,10 +125,24 @@ func rejoinPoll(ctx context.Context, st *enroll.State, c *enroll.Client, plan *d
 	err := processRejoin(ctx, st, c, plan, out)
 	line := rejoinHoldLine(plan, err, obsErr)
 	if line != "" {
+		line += foreignAttemptHint(st)
 		out.say(line)
 	}
 	holds.observe(ctx, c, revision, line, out)
 	return err != nil
+}
+
+// foreignAttemptHint names an unfinished operation that belongs to another
+// host, for example one that came with an image. Neither the operator's clear
+// nor a new Deploy releases it, because both need this host's ID in the file.
+// It stays held: the agent cannot know what that operation did.
+func foreignAttemptHint(st *enroll.State) string {
+	a, err := directoryjoin.LoadAttempt(st.Dir)
+	if err != nil || a == nil || a.Phase == "verified" || a.Plan.HostID == st.Config.HostID {
+		return ""
+	}
+	return fmt.Sprintf("; the unfinished operation belongs to host %d, not to this host. If it came with an image, stop the fog-agent service, delete %s, and start the service",
+		a.Plan.HostID, directoryjoin.AttemptPath(st.Dir))
 }
 
 // rejoinHoldLine says why this poll's rejoin holds the rename and the domain
@@ -240,8 +254,13 @@ func prepareDirectoryIdentity(ctx context.Context, st *enroll.State, c *enroll.C
 			return true, false, nil
 		}
 		if st.Config.HostID != 0 && st.Config.HostID != a.Identity.HostID {
-			out.say("directory rejoin: the saved host ID differs from the one this certificate belongs to; off until the agent restarts. Check that the state directory belongs to this machine")
-			return false, false, nil
+			// The server matched this certificate and this hardware to one
+			// host, so the saved ID is the stale half (fog-agent#112).
+			// Nothing else corrects it: a restart read the same file, and
+			// every join result went out for the wrong host and got a 404.
+			out.say(fmt.Sprintf("the saved host ID %d was wrong: the server confirmed this machine and its certificate as host %d; saved that ID and will send this machine's facts again",
+				st.Config.HostID, a.Identity.HostID))
+			st.ForgetReported()
 		}
 		st.Config.HostID = a.Identity.HostID
 		if err = st.RememberIdentity(live); err != nil {

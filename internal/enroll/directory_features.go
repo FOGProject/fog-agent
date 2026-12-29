@@ -14,6 +14,7 @@ import (
 	"net/url"
 	"path/filepath"
 	"strings"
+	"time"
 
 	"github.com/FOGProject/fog-agent/internal/identity"
 	"github.com/FOGProject/fog-agent/internal/provider/directoryjoin"
@@ -224,6 +225,18 @@ func (st *State) RememberIdentity(live identity.Host) error {
 		st.Identity = &live
 	}
 	return e
+}
+
+// ForgetReported makes the next poll fetch the desired state and send every
+// fact again. The agent's own queued work (a pending reboot, a WinPE boot, the
+// software revisions) stays: the server picks the host by certificate, so that
+// work is this host's even while the saved host ID is wrong. The caller saves.
+func (st *State) ForgetReported() {
+	c := &st.Config
+	c.AppliedRevision, c.SessionsAcked = "", ""
+	c.InventoryHash, c.SoftwareHash, c.DirectoryHash = "", "", ""
+	c.PrintersHash, c.NetworkHash, c.SecureBootHash = "", "", ""
+	c.FactsChecked = time.Time{}
 }
 
 // An explicit reset, or one rotation on a server's enrollment_upgrade_requires_new_key
