@@ -240,8 +240,13 @@ func prepareDirectoryIdentity(ctx context.Context, st *enroll.State, c *enroll.C
 			return true, false, nil
 		}
 		if st.Config.HostID != 0 && st.Config.HostID != a.Identity.HostID {
-			out.say("directory rejoin: the saved host ID differs from the one this certificate belongs to; off until the agent restarts. Check that the state directory belongs to this machine")
-			return false, false, nil
+			// The server matched this certificate and this hardware to one
+			// host, so the saved ID is the stale half (fog-agent#112).
+			// Nothing else corrects it: a restart read the same file, and
+			// every join result went out for the wrong host and got a 404.
+			out.say(fmt.Sprintf("the saved host ID %d was wrong: the server confirmed this machine and its certificate as host %d; saved that ID and cleared the other host's saved settings",
+				st.Config.HostID, a.Identity.HostID))
+			st.ResetHostConfig()
 		}
 		st.Config.HostID = a.Identity.HostID
 		if err = st.RememberIdentity(live); err != nil {

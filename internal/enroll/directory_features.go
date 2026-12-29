@@ -226,6 +226,13 @@ func (st *State) RememberIdentity(live identity.Host) error {
 	return e
 }
 
+// ResetHostConfig keeps only how to reach the server. Everything else in the
+// config describes one host record: its revision, fact hashes and queued
+// work. The caller saves.
+func (st *State) ResetHostConfig() {
+	st.Config = Config{ServerURL: st.Config.ServerURL, SystemTrust: st.Config.SystemTrust, PendingToken: st.Config.PendingToken}
+}
+
 // An explicit reset, or one rotation on a server's enrollment_upgrade_requires_new_key
 // refusal (forum 18319); never a response to an ambiguous identity or timeout.
 func (st *State) RotateIdentity(live identity.Host) error {
@@ -241,7 +248,8 @@ func (st *State) RotateIdentity(live identity.Host) error {
 			return e
 		}
 	}
-	config := Config{ServerURL: st.Config.ServerURL, SystemTrust: st.Config.SystemTrust, PendingToken: st.Config.PendingToken}
+	st.ResetHostConfig()
+	config := st.Config
 	st.Identity = nil
 	if _, e := st.EnsureKey(live); e != nil {
 		return e
