@@ -134,8 +134,7 @@ identifier actively prevents a collision rather than just resolving one.
 The saved host ID can also be wrong while the key is right, for example after
 `config.json` is restored from an older copy. When the server confirms that
 the certificate and the live identity name one host, the agent saves that
-host's ID and clears the settings it saved for the other host. It keeps the
-key. This check runs only on Windows, with the directory identity feature.
+host's ID and sends its facts again. It keeps the key and its queued work. This check runs only on Windows, with the directory identity feature.
 
 Before any of that, on Windows, the agent waits for Windows setup to
 finish. A sysprepped image starts the service during specialize and OOBE,

@@ -15,6 +15,7 @@ import (
 	"time"
 
 	"github.com/FOGProject/fog-agent/internal/enroll"
+	"github.com/FOGProject/fog-agent/internal/provider/directoryjoin"
 )
 
 // A saved host ID that is not the certificate's host used to turn directory
@@ -64,6 +65,9 @@ func TestPrepareDirectoryIdentityCorrectsSavedHostID(t *testing.T) {
 			st.Config.SystemTrust = true
 			st.Config.AppliedRevision = "rev"
 			st.Config.DirectoryHash = "hash"
+			st.Config.RerunBoot = "boot"
+			st.Config.RebootedForTask = 7
+			st.Config.SoftwareRevisions = map[string]int{"3": 2}
 			if err := st.SaveIssued(certPEM, tc.saved); err != nil {
 				t.Fatal(err)
 			}
@@ -95,11 +99,56 @@ func TestPrepareDirectoryIdentityCorrectsSavedHostID(t *testing.T) {
 			if again.Config.AppliedRevision != tc.wantRevision || (again.Config.DirectoryHash == "") != (tc.wantRevision == "") {
 				t.Errorf("revision=%q directory hash=%q, want revision %q", again.Config.AppliedRevision, again.Config.DirectoryHash, tc.wantRevision)
 			}
+			if c := again.Config; c.RerunBoot != "boot" || c.RebootedForTask != 7 || c.SoftwareRevisions["3"] != 2 {
+				t.Error("this machine's own queued work was lost")
+			}
 			if again.Config.ServerURL != server.URL || !again.Config.SystemTrust {
 				t.Error("the way to reach the server was lost")
 			}
 			if got, _ := again.KeyFingerprint(); got != fp || string(again.Cert) != string(certPEM) {
 				t.Error("the key or the certificate changed")
+			}
+		})
+	}
+}
+
+// An unfinished operation of another host holds the rename and the join, and
+// only deleting its file releases them. The hold line must name that file.
+func TestForeignAttemptHint(t *testing.T) {
+	for _, tc := range []struct {
+		name, phase string
+		saved       int
+		want        bool
+	}{
+		{"another host, unfinished", "unknown", 202, true},
+		{"another host, finished", "verified", 202, false},
+		{"this host, unfinished", "unknown", 101, false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			st, err := enroll.Load(t.TempDir())
+			if err != nil {
+				t.Fatal(err)
+			}
+			st.Config.HostID = tc.saved
+			if foreignAttemptHint(st) != "" {
+				t.Fatal("a hint without a marker")
+			}
+			if err := directoryjoin.ReserveAttempt(st.Dir, &directoryjoin.Attempt{
+				Version: 2, Fingerprint: strings.Repeat("a", 64), Phase: tc.phase,
+				Plan: directoryjoin.RejoinPlan{
+					TaskID: 71, Version: 2, Operation: "rebind",
+					AttemptID: strings.Repeat("c", 32), HostID: 101,
+					ConfigRevision: strings.Repeat("d", 32), Phase: "ready",
+					Name: "B", Domain: "corp.example", Mode: "existing", DC: "dc.corp.example",
+					ExpectedCurrent: "A", ExpectedPending: "A",
+					Target: &directoryjoin.RejoinObject{GUID: "22222222-2222-2222-2222-222222222222", SID: "S-1-5-21-101-2", Account: "B$"},
+				},
+			}); err != nil {
+				t.Fatal(err)
+			}
+			got := foreignAttemptHint(st)
+			if strings.Contains(got, directoryjoin.AttemptPath(st.Dir)) != tc.want || (got != "") != tc.want {
+				t.Errorf("hint = %q, want one: %t", got, tc.want)
 			}
 		})
 	}
