@@ -7,6 +7,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"regexp"
 	"strings"
 	"unicode"
 )
@@ -41,7 +42,17 @@ type Config struct {
 	Web      string `json:"web"`
 	Pin      string `json:"pin"`
 	Protocol string `json:"protocol"`
+	// MAC and TaskID name this host and its task, so WinPE asks for no other
+	// one (fogproject#4563). An older server sends neither.
+	MAC    string `json:"fogmac"`
+	TaskID string `json:"fogtaskid"`
 }
+
+// The forms that the FOG script accepts. Neither lets a new line into fog.ini.
+var (
+	macPattern  = regexp.MustCompile(`\A[0-9a-f]{2}(:[0-9a-f]{2}){5}\z`)
+	taskPattern = regexp.MustCompile(`\A[1-9][0-9]{0,9}\z`)
+)
 
 // UnmarshalJSON leaves a block of the wrong shape empty, which Validate
 // refuses. An error here would fail the whole poll answer, and the task
@@ -95,6 +106,16 @@ func (b *Block) Validate() error {
 	}
 	if pin, err := base64.StdEncoding.DecodeString(b.Config.Pin); err != nil || len(pin) != sha256.Size {
 		return badBlock("config pin")
+	}
+	// Both or neither. With one of them the FOG script starts no task.
+	if b.Config.MAC == "" && b.Config.TaskID == "" {
+		return nil
+	}
+	if !macPattern.MatchString(b.Config.MAC) {
+		return badBlock("config fogmac")
+	}
+	if !taskPattern.MatchString(b.Config.TaskID) {
+		return badBlock("config fogtaskid")
 	}
 	return nil
 }

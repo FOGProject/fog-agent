@@ -36,7 +36,8 @@ older server never sends it, and the agent then uses PXE.
       "script": {"path": "service/winpe/fogwinpe.ps1", "sha256": "<hex>", "size": 70000},
       "shell":  {"path": "service/winpe/winpeshl.ini", "sha256": "<hex>", "size": 180}
     },
-    "config": {"web": "https://fog.example/fog/", "pin": "<base64>", "protocol": "1"}
+    "config": {"web": "https://fog.example/fog/", "pin": "<base64>", "protocol": "1",
+               "fogmac": "02:00:00:00:00:0a", "fogtaskid": "41"}
   }}
 ```
 
@@ -49,6 +50,8 @@ and uses PXE, when any of these is wrong:
 - a size below 1, or above 4 GiB for `wim`, 64 MiB for `sdi`, 4 MiB for the rest
 - a `web` that is not `https://`, a `pin` that is not a base64 SHA-256, or a
   control character in any `config` value
+- a `fogmac` that is not one lowercase MAC with colons, a `fogtaskid` that is
+  not a whole number above 0 of 10 digits or fewer, or only one of the two
 
 ## 4. Trust
 
@@ -111,8 +114,8 @@ logs the reason once per task.
 - The task has not checked in to run. The server leaves `winpe` out for a task
   in progress: its WinPE or FOS may have changed the disk already.
 - At least one storage node of the image can serve the task over HTTPS, and
-  the host's primary MAC is not set to ignore imaging. Otherwise the server
-  leaves `winpe` out.
+  the host's primary MAC is not set to ignore imaging. The host has an approved
+  MAC that WinPE can use. Otherwise the server leaves `winpe` out.
 - The machine is x64 Windows on x64 hardware.
 - The parent folders pass section 4 rule 7.
 - The volume with the staged files is not encrypted by BitLocker. Boot Manager
@@ -145,8 +148,13 @@ deletes the staging and stages again. An old staging is never armed after the
 server changed the media, the script or the pin.
 
 `fog.ini` has a `[fog]` section with `web`, `pin` and `protocol` from
-`config`, plus two lines:
+`config`, plus these lines:
 
+- `fogmac=` and `fogtaskid=` from `config` name this host and its task. WinPE
+  asks for that task only, and stops when the server answers for another one.
+  With the MACs of its network cards it could run the task of the host that
+  owns a shared adapter (fogproject#4563). Tom approved the MAC in the task
+  reply on 2026-12-31. The two lines are absent when the server sends neither.
 - `ip=` is the server address the agent is connected to. WinPE uses it when it
   cannot resolve the name in `web`. The pin authenticates the server.
 - `boot=local` tells the script that no boot menu chose a storage node. The
@@ -239,6 +247,9 @@ An agent with another `--dir` stages there, and that folder is captured.
 
 - An older agent ignores `winpe` and uses PXE.
 - An older server does not send `winpe`, so the agent uses PXE.
+- An agent from before `fogmac` and `fogtaskid` ignores them, and stages as
+  before. Its WinPE then still asks with the MACs of the network cards. So does
+  a WinPE that a newer agent stages from a server that does not send them.
 - There is no new setting and no feature string.
 
 ## 11. Proof

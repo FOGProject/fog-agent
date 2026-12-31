@@ -289,10 +289,15 @@ func (d *diskWriter) Write(p []byte) (int, error) {
 }
 
 // fogINI is what the FOG script reads. boot=local says that no boot menu
-// chose a storage node.
+// chose a storage node. Without a host from the server, the script asks with
+// the MACs of the network cards.
 func fogINI(c Config, ip string) []byte {
+	host := ""
+	if c.MAC != "" {
+		host = "fogmac=" + c.MAC + "\nfogtaskid=" + c.TaskID + "\n"
+	}
 	return []byte("[fog]\nweb=" + c.Web + "\npin=" + c.Pin + "\nprotocol=" + c.Protocol +
-		"\nip=" + ip + "\nboot=local\n")
+		"\nip=" + ip + "\n" + host + "boot=local\n")
 }
 
 // bootIndex is dwBootIndex of WIMHEADER_V1_PACKED, the image WinPE boots.
