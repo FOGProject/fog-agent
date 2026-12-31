@@ -155,10 +155,22 @@ jobs:
       - name: publish the release
         env:
           GH_TOKEN: ${{ github.token }}
+        # --generate-notes would put the generated list below all of notes.md, so
+        # the list is fetched here and the sponsor footer goes after it.
         run: |
+          echo >> notes.md
+          gh api "repos/${GITHUB_REPOSITORY}/releases/generate-notes" \
+            -f tag_name="${GITHUB_REF_NAME}" --jq .body >> notes.md
+          {
+            echo
+            echo '---'
+            echo
+            echo "FOG is free and built in Tom Elliott's own time. If this release helps you,"
+            echo "[sponsor Tom's work](https://github.com/sponsors/mastacontrola)."
+            echo 'Sponsorships go to Tom personally, not to FOG Project.'
+          } >> notes.md
           gh release create "${GITHUB_REF_NAME}" \
             --repo "${GITHUB_REPOSITORY}" \
             --title "${GITHUB_REF_NAME}" \
-            --generate-notes \
             --notes-file notes.md \
             dist/*

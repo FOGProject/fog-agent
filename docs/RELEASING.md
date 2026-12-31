@@ -42,6 +42,9 @@ target, builds the MSI, submits the Windows artifacts for signing if SignPath
 is configured, regenerates checksums over whatever it actually shipped, and
 publishes the GitHub release with `dist/*` attached.
 
+The workflow ends the release notes with a sponsor footer. Keep it when you
+rewrite the notes by hand.
+
 **Watch it finish.** Everything below assumes the release exists with its
 artifacts attached.
 
