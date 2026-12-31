@@ -53,6 +53,14 @@ The design documents in [`docs/design/`](docs/design/) explain each area.
 - For the MSI, 64-bit Windows. Each release also carries Windows binaries for
   x86 and arm64, and binaries for Linux and macOS.
 
+## Support FOG
+
+FOG is free. If it saves your school or company time, please
+[sponsor Tom Elliott](https://github.com/sponsors/mastacontrola), FOG's lead developer.
+Sponsorships go to Tom personally and help pay for development tools.
+
+To help with project hosting instead, [donate to FOG Project](https://fogproject.org/donate).
+
 ## Install on Windows
 
 Download the MSI from the [latest release](https://github.com/FOGProject/fog-agent/releases/latest).
