@@ -86,7 +86,7 @@ func winpeSync(ctx context.Context, st *enroll.State, client *enroll.Client, tas
 			// One PXE attempt follows; the once-per-task rule then
 			// applies to it as it does to any task.
 			st.Config.RebootedForTask = 0
-			winpeFail(st, out, id, errors.New("Windows started again and the task still waits, so WinPE did not run; watch the screen at the next boot, and check Secure Boot and the WinPE media"))
+			winpeFail(st, out, id, errors.New("Windows started again and the task still waits, so WinPE did not run or did not finish the task; watch the screen at the next boot, and check Secure Boot and the WinPE media"))
 		case id == 0 || rec.TaskID != id || task.WinPE == nil:
 			if !rec.Removing {
 				out.say(fmt.Sprintf("winpe: removing the staged WinPE of task %d; it is not needed any more", rec.TaskID))

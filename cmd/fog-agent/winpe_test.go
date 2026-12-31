@@ -13,6 +13,7 @@ import (
 	"flag"
 	"fmt"
 	"io"
+	"maps"
 	"net/http"
 	"net/http/httptest"
 	"os"
@@ -1228,6 +1229,99 @@ func TestABlockOfTheWrongShapeStillDecodes(t *testing.T) {
 	}
 	if task.ID != 41 || task.WinPE == nil || task.WinPE.Validate() == nil {
 		t.Fatalf("task = %+v, want the task and a block that is refused", task)
+	}
+}
+
+// blockWith is the block of a poll answer that has more config values. It goes
+// through the JSON, as the answer of the server does.
+func (r *winpeRig) blockWith(config map[string]any) *winpe.Block {
+	r.t.Helper()
+	var wire map[string]any
+	b, err := json.Marshal(r.block())
+	if err == nil {
+		err = json.Unmarshal(b, &wire)
+	}
+	if err != nil {
+		r.t.Fatal(err)
+	}
+	maps.Copy(wire["config"].(map[string]any), config)
+	var task reboot.Task
+	if b, err = json.Marshal(map[string]any{"id": 41, "winpe": wire}); err == nil {
+		err = json.Unmarshal(b, &task)
+	}
+	if err != nil {
+		r.t.Fatal(err)
+	}
+	return task.WinPE
+}
+
+// WinPE asks for the task of this host only. By its network cards it could get
+// the task of the host that owns a shared adapter (fogproject#4563).
+func TestFogININamesTheHostAndTheTask(t *testing.T) {
+	want := func(lines string) string {
+		return "[fog]\nweb=https://fog.example/fog/\npin=" + base64.StdEncoding.EncodeToString(make([]byte, 32)) +
+			"\nprotocol=1\nip=127.0.0.1\n" + lines + "boot=local\n"
+	}
+	for name, c := range map[string]struct {
+		config map[string]any
+		lines  string
+	}{
+		"both":             {map[string]any{"fogmac": "02:46:00:00:33:8a", "fogtaskid": "41"}, "fogmac=02:46:00:00:33:8a\nfogtaskid=41\n"},
+		"an older server":  {nil, ""},
+		"an unknown value": {map[string]any{"later": "x\nweb=y"}, ""},
+	} {
+		t.Run(name, func(t *testing.T) {
+			r := newWinPERig(t)
+			r.stage(r.blockWith(c.config))
+			if r.win.ini != want(c.lines) {
+				t.Errorf("fog.ini = %q, want %q", r.win.ini, want(c.lines))
+			}
+		})
+	}
+}
+
+func TestABadHostOrTaskIsNotUsed(t *testing.T) {
+	const mac, task = "02:46:00:00:33:8a", "41"
+	for name, config := range map[string]map[string]any{
+		"no task":             {"fogmac": mac},
+		"no MAC":              {"fogtaskid": task},
+		"two MACs":            {"fogmac": mac + "|02:46:00:00:33:01", "fogtaskid": task},
+		"uppercase MAC":       {"fogmac": strings.ToUpper(mac), "fogtaskid": task},
+		"short MAC":           {"fogmac": mac[:14], "fogtaskid": task},
+		"newline after MAC":   {"fogmac": mac + "\n", "fogtaskid": task},
+		"key after MAC":       {"fogmac": mac + "\nweb=https://evil/", "fogtaskid": task},
+		"newline after task":  {"fogmac": mac, "fogtaskid": task + "\n"},
+		"key after task":      {"fogmac": mac, "fogtaskid": task + "\r\nboot=x"},
+		"task zero":           {"fogmac": mac, "fogtaskid": "0"},
+		"negative task":       {"fogmac": mac, "fogtaskid": "-41"},
+		"task with fraction":  {"fogmac": mac, "fogtaskid": "4.1"},
+		"task of 11 digits":   {"fogmac": mac, "fogtaskid": "41414141414"},
+		"task of JSON number": {"fogmac": mac, "fogtaskid": 41},
+		"MAC of JSON list":    {"fogmac": []string{mac}, "fogtaskid": task},
+	} {
+		t.Run(name, func(t *testing.T) {
+			r := newWinPERig(t)
+			r.reconcile(r.task(r.blockWith(config)))
+			if len(r.gets) != 0 || len(r.win.dism) != 0 || len(r.win.bcd) != 0 {
+				t.Fatalf("used a bad block: gets=%q dism=%q bcd=%q", r.gets, r.win.dism, r.win.bcd)
+			}
+			r.coordinate()
+			if r.netArms != 1 || r.reboots != 1 {
+				t.Fatalf("netArms=%d reboots=%d, want the PXE path", r.netArms, r.reboots)
+			}
+		})
+	}
+}
+
+// A staging that names no host, from before the server or the agent knew how,
+// is not armed once the answer names one.
+func TestAStagingThatNamesNoHostIsMadeAgain(t *testing.T) {
+	r := newWinPERig(t)
+	r.stage(r.block())
+	old := r.st.Config.WinPE.Loader
+	r.stage(r.blockWith(map[string]any{"fogmac": "02:46:00:00:33:8a", "fogtaskid": "41"}))
+	if rec := r.st.Config.WinPE; rec.Loader == old || !strings.Contains(r.win.ini, "\nfogmac=02:46:00:00:33:8a\n") {
+		t.Fatalf("the old staging is still used: %+v fog.ini = %q", rec, r.win.ini)
 	}
 }
 
